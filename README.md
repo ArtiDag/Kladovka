@@ -1,34 +1,37 @@
-# Kladovka
+# Kladovka for macOS
 
-Kladovka turns the MacBook notch into a compact panel for media controls, calendar events, timers, and files. Hover over the notch to expand it.
+**Control music, check your next meeting, and work with files from the MacBook notch.** Hover over the notch to open the panel. Timers and downloads stay visible in small indicators while you work.
 
 [![Download for Mac · Apple Silicon](docs/images/download-macos.svg)](https://github.com/ArtiDag/Kladovka/releases/download/1.0.0/Kladovka-1.0.0.pkg)
 
-**Version 1.0.0** · [Installation guide and release notes](https://github.com/ArtiDag/Kladovka/releases/tag/1.0.0#installation) · [All releases](https://github.com/ArtiDag/Kladovka/releases)
+**Version 1.0.0 · Apple Silicon · macOS 13 or later**  
+[Installation and release notes](https://github.com/ArtiDag/Kladovka/releases/tag/1.0.0#installation) · [SHA-256 checksum](https://github.com/ArtiDag/Kladovka/releases/download/1.0.0/Kladovka-1.0.0.pkg.sha256)
 
-Requires an **Apple Silicon Mac** and **macOS 13 or later**. This preview installer is unsigned and has not been notarized by Apple. macOS Gatekeeper may block installation.
+> **Preview build.** This installer is unsigned and has not been notarized by Apple. Gatekeeper may block installation.
 
-## Features
+![Kladovka's expanded music and meeting panel on a MacBook, from the design portfolio](docs/images/portfolio-notched-display.jpg)
 
-- Control music playback and see the weather, calendar, and upcoming meetings.
-- Keep files and screenshots on the shelf for copying, sharing, or dragging into another app.
-- Drag a file onto the notch for quick actions. Hold **⇧** for formats, **⇧⌥** for tools, or **⌃** for file actions.
-- Trim MOV and MP4, select a frame to export as PNG, and rotate images with a preview. The original files are preserved.
-- Run a focus timer, keep the display awake, or check system activity.
+## What you can do
 
-Kladovka includes English and Russian interfaces. Pick a language under **Settings → General**.
+| Use Kladovka to | How it works |
+| --- | --- |
+| **See what's next** | Check the weather and calendar, join your next meeting, or start a focus timer. |
+| **Control playback** | Play, pause, skip, or seek from the notch. Get a quick battery readout when AirPods connect. |
+| **Keep files close** | Drop files onto the shelf to use them in another app. Saved screenshots can appear there automatically. |
+| **Convert and edit files** | Drag a file onto the notch for quick actions. Trim video, export a frame as PNG, or rotate an image with a preview. Processing runs locally and preserves the original file. |
 
-## Screenshots
+## Drag and drop
 
-![Music, weather, and the next meeting](docs/images/panel.png)
+Drop a file onto the notch to see actions for its type. While dragging anywhere on screen, hold **⇧** for formats, **⇧⌥** for tools, or **⌃** for file actions.
 
-![Calendar](docs/images/calendar.png)
+![Quick file actions opening under the notch while files are dragged, from the design portfolio](docs/images/portfolio-file-drop.jpg)
 
-![File tools wheel](docs/images/file-tools.png)
+Kladovka is built with SwiftUI and AppKit. English and Russian are available under **Settings → General**.
 
-## Build and test
+<details>
+<summary>Build and test</summary>
 
-Building requires the Xcode Command Line Tools.
+Build with the Xcode Command Line Tools.
 
 ```sh
 xcode-select --install
@@ -36,6 +39,8 @@ xcode-select --install
 bash Tests/run-app-audit.sh
 ```
 
-The package is written to `dist/`. For Developer ID signing and notarization, see the options in [build.sh](build.sh).
+The installer is written to `dist/`. See [build.sh](build.sh) for Developer ID signing and notarization.
 
 Third-party notices and licenses are in [Resources/ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt) and [ThirdParty/QPDF](ThirdParty/QPDF).
+
+</details>
