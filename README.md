@@ -1,109 +1,41 @@
 # Kladovka
 
-Чёлка MacBook как Dynamic Island. В покое — почти невидима: по бокам появляются только кружки активного таймера, загрузки или режима «Не выключать экран», максимум два. Музыка доступна при наведении. Наведи курсор на чёлку — она вырастает в панель. События (встреча через 5 минут, AirPods подключились, новое письмо…) коротко «выезжают» строкой под чёлкой.
+Kladovka turns the MacBook notch into a compact panel for media controls, calendar events, timers, and files. Hover over the notch to expand it.
 
-## Что внутри
+## Download
 
-| | |
-|---|---|
-| **Музыка** | Обложка, трек, перемотка, ⏮ ▶︎ ⏭. Новый трек ненадолго показывается в чёлке. Источник выбирается в настройках: «Автоматически» — любой плеер из «Сейчас играет» macOS; «Яндекс Музыка» — только приложение Яндекса, включая открытие и управление. |
-| **Встречи** | Ближайшая встреча из Календаря macOS, включая **Google Календарь**, за 5 минут — «выезд» с кнопкой «Подключиться» (Zoom, Телемост, Meet, Teams). Какие календари показывать — в Настройках → Чёлка. |
-| **Почта** | Gmail, Яндекс Почта, Mail.ru или любой IMAP — сколько угодно ящиков. Конверт с числом непрочитанных в шапке, о новых письмах — «выезд» с отправителем и темой (или «3 новых письма · Gmail, Яндекс Почта»), кнопка «Открыть» ведёт в веб-почту. |
-| **Таймер** | 5 / 15 / 25 / 50 минут, обратный отсчёт в «ушке». |
-| **Полка и конвертер** | Перетащи файлы на чёлку — полежат на полке; оттуда их можно перетащить куда нужно или отправить по AirDrop. Пока тянешь к чёлке, появляются зоны: «На полку», «Сжать», «JPG», «PDF», «Без фона»… А если зажать ⇧ где угодно — вокруг курсора колесо форматов (⇧⌥ — инструменты, ⌃ — действия: AirDrop, путь, Терминал). Картинки (JPG, PNG, HEIC, AVIF, TIFF, GIF, PDF; сжать, уменьшить, повернуть, убрать фон, текст с картинки, без метаданных), PDF (в картинки, текст, DOCX; разбить, склеить), видео (MP4, MOV, GIF, M4A; сжать до 720p/1080p, без звука, кадр), аудио (M4A, WAV, AIFF, FLAC), документы (DOCX, PDF, TXT, RTF, HTML, ODT, MD), ZIP. С установленным ffmpeg — ещё MP3, MKV, WebM, AVI, OGG, Opus. Результат — рядом с оригиналом и на полке, оригинал не меняется, всё на Mac без интернета. |
-| **Погода** | Строка над музыкой: температура, состояние, осадки, диапазон дня. Open-Meteo — без ключа и аккаунтов; город угадывается из часового пояса или ищется в настройках и запоминается. В раскрытой панели — атмосфера: дождь или снег (по форме, с бликами) в режиме «Авто» идёт, когда идут настоящие осадки. |
-| **AirPods** | При подключении — заряд наушников и футляра. |
-| **Загрузки** | Прогресс в «ушке» и «Загрузка завершена» с кнопкой «Показать». |
-| **Мониторинг** | Вкладка со спидометром. Слева — процессор, память, SSD (занято/свободно), температуры процессора, SSD и батареи, здоровье аккумулятора и число циклов. Справа — память по программам: доля каждой, нагрузка на процессор, по клику — её процессы. «Очистка диска…» — кэш программ и старые загрузки, только в Корзину, системные кэши и кэш запущенных программ не трогаются. |
+Download [Kladovka 1.0.0](https://github.com/ArtiDag/Kladovka/releases/tag/v1.0.0) for **Apple Silicon** and **macOS 13 or later**. The PKG installs Kladovka in Applications.
 
-## Язык
+This first package is a preview build without Apple Developer ID signing or notarization. macOS Gatekeeper may block installation. The release includes a SHA-256 checksum alongside the package.
 
-Русский или английский — по языку системы (русский для ru / uk / be / kk). Сменить можно в Настройках → Общее → «Язык», применяется сразу. Системные запросы разрешений тоже на двух языках (`Resources/*.lproj`).
+## Features
 
-## Установка
+- Control music playback and see the weather, calendar, and upcoming meetings.
+- Keep files and screenshots on the shelf for copying, sharing, or dragging into another app.
+- Drag a file onto the notch for quick actions. Hold **⇧** for formats, **⇧⌥** for tools, or **⌃** for file actions.
+- Trim MOV and MP4, select a frame to export as PNG, and rotate images with a preview. The original files are preserved.
+- Run a focus timer, keep the display awake, or check system activity.
 
-Установщик `Kladovka-1.0.0.pkg` доступен на странице [Releases](https://github.com/ArtiDag/Kladovka/releases). Текущая сборка рассчитана на Mac с Apple Silicon и macOS 13 или новее. Пакет устанавливает Кладовку в папку «Программы».
+Kladovka includes English and Russian interfaces. Pick a language under **Settings → General**.
 
-Сборки для тестирования без Developer ID и нотарификации могут блокироваться Gatekeeper. Статус подписи указывается в описании релиза.
+## Screenshots
 
-**Или через образ `Kladovka.dmg`:** открой его и перетащи **Kladovka** в «Программы».
+![Music, weather, and the next meeting](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/01-panel.png)
 
+![Calendar](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/02-calendar.png)
 
-В установщике нет ничьих ключей, токенов и личных данных.
+![File tools wheel](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/03-wheel.png)
 
-## Сборка
+## Build and test
 
-Нужны macOS 13+ и инструменты разработчика (полный Xcode не обязателен):
+Building requires the Xcode Command Line Tools.
 
-```bash
-xcode-select --install        # один раз
-./build.sh --install          # соберёт, положит в /Applications и запустит
-./build.sh --pkg              # установщик: dist/Kladovka-<версия>.pkg
-./build.sh --dmg              # образ для общего доступа: dist/Kladovka.dmg
+```sh
+xcode-select --install
+./build.sh --pkg
+bash Tests/run-app-audit.sh
 ```
 
-Исходники находятся в `Sources`, ресурсы — в `Resources`, проверки — в `Tests`,
-приложение и символы — `build`,
-актуальный установщик — `dist`. Кэши компиляции и временные файлы сборки
-находятся в `.build`; промежуточные папки упаковки удаляются автоматически.
+The package is written to `dist/`. For Developer ID signing and notarization, see the options in [build.sh](build.sh).
 
-
-На macOS 27 вместо `@State` используется `Box` + `@StateObject`: плагина макроса `@State` нет в Command Line Tools.
-
-## Первый запуск
-
-- **Календарь** спросит доступ при первом запуске.
-- **Google Календарь.** Системные настройки → Учётные записи интернета → Google → включить «Календари» (в Kladovka: Настройки → Чёлка → «Добавить Google…»). События сразу появятся в Kladovka.
-- **Почта.** Настройки → Почта → выбери сервис, введи адрес и **пароль приложения** (не обычный пароль):
-  - Gmail — нужна двухэтапная аутентификация, пароль создаётся на myaccount.google.com/apppasswords;
-  - Яндекс — id.yandex.ru → Безопасность → «Пароли приложений» (тип «Почта»), и в настройках Яндекс Почты → «Почтовые программы» включить доступ по IMAP.
-  Уведомления «Почты» из кэша macOS (по желанию) — Конфиденциальность и безопасность → Полный доступ к диску → Kladovka. Kladovka читает копию базы уведомлений и ничего в ней не меняет.
-  Kladovka только читает заголовки (от кого, тема) и ничего не помечает прочитанным. Пароли хранятся в Связке ключей этого Mac, проверка — раз в минуту.
-
-## Как устроено
-
-- **Анимация.** Окно постоянного размера, анимируется только чёрная форма: пружина растит её из чёлки, содержимое уже лежит в итоговом размере и открывается вместе с формой, появляясь из размытия. Вне формы окно пропускает клики насквозь.
-- **Музыка.** Системное «Сейчас играет»; на macOS 15.4+ через `libMediaRemoteBridge.dylib`, которую загружает системный `/usr/bin/perl`. Если мост падает, он перезапускается и сам возвращается после сбоя.
-- **AirPods.** Смена устройства вывода звука (CoreAudio) + заряд из `system_profiler` — без доступа к Bluetooth.
-- **Загрузки.** Браузеры публикуют прогресс файлов через `NSProgress` (так Finder рисует полоску на иконке) — Kladovka на него подписан.
-
-```
-Sources/NotchHub/
-  App.swift              запуск, строка меню, защита от второй копии
-  AppModel.swift         состояние, размеры, «выезды»
-  NotchController.swift  окно, наведение, перетаскивание файлов, пружины, горячая клавиша
-  NotchView.swift        форма, «ушки», «выезд»
-  Panels.swift           раскрытая панель: музыка, встреча, таймер, полка
-  Media.swift            «Сейчас играет», управление, цвет обложки
-  Mail.swift             почта по IMAP: непрочитанные, новые письма
-  MailCache.swift        письма из кэша уведомлений macOS
-  Converter.swift        конвертер: форматы, инструменты, действия
-  Wheel.swift            колесо форматов по ⇧
-  SystemMonitor.swift  Cleanup.swift   мониторинг, очистка диска, заряд батареи
-  Calendar.swift         встречи и напоминания
-  FocusTimer.swift       таймер и помодоро
-  Shelf.swift            полка файлов
-  FileDrag.swift         перетаскивание файлов с полки (AppKit)
-  AirPods.swift          заряд наушников при подключении
-  Downloads.swift        прогресс загрузок
-  Settings.swift         настройки, запись горячей клавиши
-  Support.swift          строки, цвета, Shell, лог (~/Library/Logs/Kladovka.log)
-```
-
-Диагностика: ошибки почты, моста музыки и конвертера пишутся в `~/Library/Logs/Kladovka.log`;
-рядом с приложением из `./build.sh` сохраняется `build/Kladovka.dSYM` — символы для разбора краш-отчётов.
-
-## Проверка конвертации PDF
-
-```bash
-bash Tests/run-pdf-checks.sh
-```
-
-Нужны Command Line Tools; XCTest не требуется. Проверяются JPG → PDF,
-объединение PDF с сохранением порядка и размеров страниц, смешанные наборы,
-сохранность оригинала, уникальные имена результата и ошибки повреждённых файлов.
-
-
-## Сторонние компоненты
-
-Уведомления об авторских правах и лицензиях находятся в [Resources/ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt) и [ThirdParty/QPDF](ThirdParty/QPDF).
+Third-party notices and licenses are in [Resources/ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt) and [ThirdParty/QPDF](ThirdParty/QPDF).
