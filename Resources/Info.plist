@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Kladovka</string>
+	<key>CFBundleExecutable</key>
+	<string>NotchHub</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.notchhub.NotchHub</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ru</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>Kladovka</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>62</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Kladovka reads the sender and subject of new emails from the Mail app to show them in the notch.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Kladovka shows your next meeting and reminds you 5 minutes before it starts.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Kladovka shows your next meeting and reminds you 5 minutes before it starts.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Kladovka shows a reminder in the notch when it becomes due.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Kladovka shows a reminder in the notch when it becomes due.</string>
+</dict>
+</plist>

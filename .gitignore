@@ -1,0 +1,14 @@
+.DS_Store
+._*
+.build/
+build/
+dist/
+output/
+Установщик/
+*.pkg
+*.dmg
+*.log
+.env
+.env.*
+*.p12
+*.p8

@@ -1,0 +1,996 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import QuickLookThumbnailing
+
+// MARK: - Раскрытая панель
+
+struct ExpandedView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ExpandedHeader(model: model).frame(height: model.geometry.notchHeight)
+            Group {
+                if model.tab == .shelf, model.showsExternalDropZones {
+                    DropZonesView(model: model)
+                } else if model.shelfReveal == nil, !model.composeFiles.isEmpty {
+                    ComposeView(model: model)
+                } else if model.shelfReveal == nil, model.isChoosingPDFCompression, let request = model.pdfCompression {
+                    PDFCompressionView(request: request, choose: model.compressPDF, close: { model.pdfCompression = nil })
+                } else {
+                    switch model.tab {
+                    case .home: HomeView(model: model)
+                    case .shelf:
+                        ShelfView(shelf: model.shelf, targeted: model.dropTargeted, reveal: model.shelfReveal,
+                                  sourceBegan: { model.beginShelfDrag() }, compose: { model.startCompose($0) }) { model.converter.run($0, $1) }
+                    case .monitor: MonitorView()
+                    case .calendar: CalendarPanel(service: model.calendar, settings: { model.onOpenSettings?() })
+                    }
+                }
+            }
+            .padding(.horizontal, PanelLayout.horizontalInset)
+            .padding(.top, PanelLayout.topInset)
+            .padding(.bottom, PanelLayout.bottomInset)
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .modifier(NotchFileDrop(model: model, enabled: !model.showsExternalDropZones))
+    }
+}
+
+struct NotchFileDrop: ViewModifier {
+    let model: AppModel
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content.onDrop(of: enabled && !model.isShelfDragInProgress ? [UTType.fileURL] : [],
+                       isTargeted: Binding(get: { model.dropTargeted }, set: { targeted in
+            model.dropTargeted = targeted && !model.isShelfDragInProgress
+            if model.dropTargeted {
+                DispatchQueue.main.async { model.onNativeFileDragEntered?() }
+            }
+        })) { providers in
+            guard enabled, !providers.isEmpty, !model.isShelfDragInProgress else { return false }
+            model.onNativeFileDrop?()
+            model.clearIncomingDrag()
+            Task { @MainActor in
+                let urls = await droppedFileURLs(providers)
+                guard !urls.isEmpty else { return }
+                model.shelf.add(urls)
+                model.tab = .shelf
+                if !model.isExpanded { model.onToggleRequest?(true) }
+            }
+            return true
+        }
+    }
+}
+
+@MainActor
+private func droppedFileURLs(_ providers: [NSItemProvider]) async -> [URL] {
+    var urls: [URL] = []
+    for provider in providers {
+        let url: URL? = await withCheckedContinuation { reply in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in reply.resume(returning: url) }
+        }
+        if let url, url.isFileURL { urls.append(url) }
+    }
+    return urls
+}
+
+struct TabButton: View {
+    let symbol: String
+    let title: String
+    let active: Bool
+    var badge = 0
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PanelHeaderIcon(symbol, selected: active)
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text("\(badge)").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                            .padding(.horizontal, 3.5).frame(minWidth: 12, minHeight: 12)
+                            .background(Capsule().fill(Color.white))
+                            .offset(x: 3, y: -3)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityValue(active ? tr("Выбрано", "Selected") : "")
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+    }
+}
+
+// MARK: - Главная
+
+struct HomeView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HomePanelContent(showsWeather: Prefs.bool(Prefs.weatherEnabled), showsMeeting: model.calendar.next != nil,
+                         music: MusicCard(media: model.media), weather: WeatherStrip(weather: model.weather),
+                         meeting: MeetingBar(calendar: model.calendar))
+    }
+}
+
+// MARK: - Погода под навигацией
+
+struct WeatherStrip: View {
+    @ObservedObject var weather: WeatherService
+    @AppStorage(Prefs.atmosphere) private var atmosphere = Atmosphere.auto
+
+    var body: some View {
+        WeatherStripContent(snapshot: WeatherStripSnapshot(temperature: weather.temp, city: weather.city,
+            condition: weather.condition, low: weather.dayLo, high: weather.dayHi,
+            loading: weather.loading, stale: weather.forecastIsStale, error: weather.forecastError,
+            lastUpdated: weather.lastUpdated, precipitation: weather.precip, isDay: weather.isDay),
+            atmosphere: atmosphere, refresh: { weather.refresh() })
+    }
+}
+
+// MARK: - Музыка
+
+struct MusicCard: View {
+    @ObservedObject var media: MediaService
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let needsAccess = media.source == .yandex && media.controlError != nil && !YandexPlaybackController.authorized
+            MusicCardContent(snapshot: LockScreenSnapshot(title: media.displayTitle, subtitle: media.displaySubtitle,
+                                                         artwork: media.artwork, playing: media.isPlaying,
+                                                         duration: media.duration, elapsed: media.elapsed(at: context.date)),
+                             hasTrack: media.hasTrack, playerIcon: media.player?.icon, playerName: media.player?.name ?? "",
+                             canLike: media.player?.bundleID == "com.spotify.client", liked: media.liked,
+                             isControllingPlayback: media.isControllingPlayback,
+                             subtitleAction: needsAccess ? { YandexPlaybackController.requestAuthorization() } : nil,
+                             openPlayer: { media.openPlayer() }, like: { media.like() },
+                             previous: { media.previous() }, togglePlayback: {
+                                 if media.hasTrack { media.togglePlayPause() } else { media.playOrOpen() }
+                             }, next: { media.next() }, seek: { media.seek(to: $0) })
+        }
+    }
+}
+
+/// The live player and visual checks use the same layout, without starting
+/// playback services to render empty, long-title and missing-artwork states.
+struct MusicCardContent: View {
+    let snapshot: LockScreenSnapshot
+    var hasTrack = true
+    var playerIcon: NSImage?
+    var playerName = ""
+    var canLike = false
+    var liked = false
+    var isControllingPlayback = false
+    var subtitleAction: (() -> Void)?
+    var openPlayer: () -> Void = {}
+    var like: () -> Void = {}
+    var previous: () -> Void = {}
+    var togglePlayback: () -> Void = {}
+    var next: () -> Void = {}
+    var seek: (Double) -> Void = { _ in }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Button(action: openPlayer) {
+                artwork
+                    .overlay(alignment: .bottomTrailing) {
+                        if let icon = playerIcon {
+                            Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                                .padding(2)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.65)))
+                                .padding(5)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(playerName.isEmpty)
+            .help(playerName.isEmpty ? snapshot.title : tr("Открыть \(playerName)", "Open \(playerName)"))
+            .accessibilityLabel(playerName.isEmpty ? snapshot.title : tr("Открыть \(playerName)", "Open \(playerName)"))
+
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(snapshot.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        .help(snapshot.title)
+                    if let subtitleAction {
+                        Button(action: subtitleAction) {
+                            Text(tr("Разрешить управление…", "Allow playback controls…"))
+                                .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.9))
+                        }
+                        .buttonStyle(.plain).help(snapshot.subtitle)
+                    } else {
+                        Text(snapshot.subtitle).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7))
+                            .help(snapshot.subtitle)
+                    }
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 8)
+                if hasTrack, snapshot.duration > 0 {
+                    HStack(spacing: 8) {
+                        Text(Fmt.clock(snapshot.elapsed))
+                        SeekBar(fraction: snapshot.elapsed / snapshot.duration, tint: .white) { seek($0 * snapshot.duration) }
+                            .allowsHitTesting(!isControllingPlayback)
+                        Text("-" + Fmt.clock(max(0, snapshot.duration - snapshot.elapsed)))
+                    }
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+                }
+                HStack(spacing: 0) {
+                    Group {
+                        if canLike, hasTrack {
+                            Button(action: like) {
+                                Image(systemName: liked ? "heart.fill" : "heart")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(liked ? Theme.red : .white.opacity(0.8))
+                                    .frame(width: 32, height: 28).contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressStyle())
+                            .help(tr("Нравится в Spotify", "Love in Spotify"))
+                            .accessibilityLabel(tr("Нравится в Spotify", "Love in Spotify"))
+                        } else { Color.clear.frame(width: 32, height: 28) }
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 24) {
+                        control("backward.fill", 14, enabled: hasTrack && !isControllingPlayback, action: previous)
+                        if isControllingPlayback {
+                            ProgressView().controlSize(.small).frame(width: 34, height: 28)
+                                .accessibilityLabel(tr("Выполняется команда плеера", "Sending playback command"))
+                        } else {
+                            control(snapshot.playing ? "pause.fill" : "play.fill", 20, action: togglePlayback)
+                        }
+                        control("forward.fill", 14, enabled: hasTrack && !isControllingPlayback, action: next)
+                    }
+                    Spacer(minLength: 8)
+                    Color.clear.frame(width: 32, height: 28)
+                }
+                .padding(.top, 8)
+            }
+            .frame(height: PanelLayout.musicHeight)
+        }
+        .frame(height: PanelLayout.musicHeight)
+    }
+
+    private var artwork: some View {
+        ZStack {
+            if let image = snapshot.artwork, hasTrack {
+                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+            } else {
+                Color.white.opacity(0.07)
+                Image(systemName: "music.note").font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.35))
+            }
+        }
+        .frame(width: PanelLayout.musicHeight, height: PanelLayout.musicHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        // Keep the artwork's edge independent of incoming accent-color updates.
+        .shadow(color: .black.opacity(hasTrack ? 0.18 : 0), radius: 10, y: 2)
+    }
+
+    private func control(_ symbol: String, _ size: CGFloat, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        let label = symbol == "backward.fill" ? tr("Предыдущий трек", "Previous track") :
+                    symbol == "forward.fill" ? tr("Следующий трек", "Next track") :
+                    symbol == "pause.fill" ? tr("Пауза", "Pause") : tr("Играть", "Play")
+        return Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size, weight: .bold))
+                .foregroundStyle(.white.opacity(enabled ? 1 : 0.3))
+                .frame(width: max(32, size + 14), height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle()).disabled(!enabled)
+        .help(label).accessibilityLabel(label)
+        .accessibilityAction(named: Text(label), action)
+    }
+}
+
+struct SeekBar: View {
+    let fraction: Double
+    var tint: Color = .white
+    let onSeek: (Double) -> Void
+    @StateObject private var drag = Box<Double?>(nil)
+    @StateObject private var hover = Box(false)
+    private var value: Double { min(max(fraction.isFinite ? fraction : 0, 0), 1) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let f = drag.value ?? value
+            let h: CGFloat = hover.value || drag.value != nil ? 6 : 4
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.15))
+                Capsule().fill(tint.opacity(0.9)).frame(width: max(h, geo.size.width * f))
+            }
+            .frame(height: h)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hover.value = $0 }
+            .animation(.easeOut(duration: 0.15), value: h)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in drag.value = min(max(v.location.x / max(geo.size.width, 1), 0), 1) }
+                .onEnded { v in
+                    let nf = min(max(v.location.x / max(geo.size.width, 1), 0), 1)
+                    drag.value = nil
+                    onSeek(nf)
+                })
+        }
+        .frame(height: 20)
+        .focusable()
+        .onMoveCommand { direction in
+            switch direction {
+            case .left, .down: onSeek(max(0, value - 0.02))
+            case .right, .up: onSeek(min(1, value + 0.02))
+            default: break
+            }
+        }
+        .accessibilityRepresentation {
+            Slider(value: Binding(get: { value }, set: { onSeek($0) }), in: 0...1, step: 0.02) {
+                Text(tr("Позиция трека", "Track position"))
+            }
+            .accessibilityValue(Text("\(Int(value * 100))%"))
+        }
+    }
+}
+
+// MARK: - Встреча
+
+struct MeetingBar: View {
+    @ObservedObject var calendar: CalendarService
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { ctx in
+            if let m = calendar.next { MeetingBarContent(meeting: m, now: ctx.date, join: { calendar.join() }) }
+        }
+    }
+}
+
+struct MeetingBarContent: View {
+    let meeting: Meeting
+    let now: Date
+    var join: () -> Void = {}
+
+    var body: some View {
+        let m = meeting
+        let live = m.start <= now
+        return HStack(spacing: 8) {
+            Image(systemName: "calendar").font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(live ? Theme.green : Theme.bar)
+            Text(m.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+            Text(live ? tr("идёт · до \(Fmt.time(m.end))", "now · until \(Fmt.time(m.end))") : "\(Fmt.time(m.start)) · \(Fmt.until(m.start, now: now))")
+                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            Spacer(minLength: 4)
+            if m.link != nil {
+                Button(action: join) {
+                    Text(tr("Подключиться", "Join")).font(.system(size: 10, weight: .semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 3.5)
+                        .background(Capsule().fill(live || m.start.timeIntervalSince(now) < 600 ? Theme.green : Color.white))
+                }
+                .buttonStyle(PressStyle())
+                .help(m.link?.host ?? "")
+                .accessibilityLabel(tr("Подключиться ко встрече", "Join meeting"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+}
+
+// MARK: - Почта в верхней строке
+
+/// Конверт с числом непрочитанных; по клику — почта того ящика, где они есть.
+/// Значок настраивается: точка (по умолчанию), число или скрыть — красного нет нигде.
+struct MailButton: View {
+    @ObservedObject var mail: MailService
+    @AppStorage(Prefs.mailBadge) private var badge = "dot"
+
+    var body: some View {
+        if !mail.allAccounts.isEmpty {
+            let target = mail.allAccounts.first { (mail.status[$0.id]?.unread ?? 0) > 0 } ?? mail.allAccounts[0]
+            Button { mail.open(target) } label: {
+                PanelHeaderIcon("envelope")
+                    .overlay(alignment: .topTrailing) {
+                        if mail.totalUnread > 0, badge != "hidden" {
+                            if badge == "number" {
+                                Text(mail.totalUnread > 99 ? "99+" : "\(mail.totalUnread)")
+                                    .font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 3.5).frame(minWidth: 13, minHeight: 13)
+                                    .background(Capsule().fill(Color.white.opacity(0.28)))
+                                    .offset(x: 4, y: -3)
+                            } else {
+                                // точка: «есть непрочитанные» — без цифры и без красного
+                                Circle().fill(Color.white.opacity(0.85))
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 3, y: -3)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .help(mail.allAccounts.map { "\($0.email): \(mail.status[$0.id]?.unread.map(String.init) ?? "—")" }.joined(separator: "\n"))
+            .accessibilityLabel(tr("Почта", "Mail"))
+            .accessibilityValue(tr("Непрочитанных: \(mail.totalUnread)", "Unread: \(mail.totalUnread)"))
+        }
+    }
+}
+
+// MARK: - Таймер в верхней строке
+
+/// A fixed-width timer keeps neighboring controls outside the physical notch.
+/// Running controls live in its menu instead of expanding the entire header.
+struct HeaderTimer: View {
+    @ObservedObject var timer: FocusTimer
+
+    var body: some View {
+        Menu {
+            if timer.isRunning {
+                Button(timer.isPaused ? tr("Продолжить таймер", "Resume timer") : tr("Пауза таймера", "Pause timer")) {
+                    timer.togglePause()
+                }
+                Divider()
+                Button(tr("Добавить минуту", "Add a minute")) { timer.extend(by: 60) }
+                Button(tr("Убрать минуту", "Subtract a minute")) { timer.extend(by: -60) }
+                Divider()
+                Button(tr("Остановить таймер", "Stop timer")) { timer.stop() }
+            } else {
+                ForEach(FocusTimer.presets, id: \.self) { minutes in
+                    Button(tr("\(minutes) минут", "\(minutes) minutes")) { timer.start(minutes: minutes) }
+                }
+            }
+        } label: {
+            Group {
+                if timer.isRunning {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(spacing: 4) {
+                            MiniRing(fraction: 1 - timer.progress(at: context.date), color: Theme.orange)
+                                .frame(width: 10, height: 10)
+                            Text(Fmt.clock(timer.remaining(at: context.date)))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(.white)
+                        }
+                    }
+                } else {
+                    PanelHeaderIcon("timer")
+                }
+            }
+            .frame(width: timer.isRunning ? PanelHeaderMetrics.runningTimerWidth : nil, height: PanelHeaderMetrics.height)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(timer.isRunning ? tr("Управление таймером", "Timer controls") : tr("Запустить таймер", "Start a timer"))
+        .accessibilityLabel(timer.isRunning ? tr("Управление таймером", "Timer controls") : tr("Запустить таймер", "Start a timer"))
+        .accessibilityValue(timer.isRunning ? Fmt.clock(timer.remaining(at: Date())) : tr("Выключен", "Off"))
+    }
+}
+
+// MARK: - Полка
+
+struct ShelfView: View {
+    @ObservedObject var shelf: ShelfStore
+    let targeted: Bool
+    var reveal: AppModel.ShelfReveal? = nil
+    let sourceBegan: () -> Void
+    let compose: ([URL]) -> Void
+    let run: (ConvertAction, [URL]) -> Void
+    @StateObject private var highlighted = Box<URL?>(nil)
+    @StateObject private var insertion = Box<Int?>(nil)
+
+    var body: some View {
+        if shelf.items.isEmpty {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                .foregroundStyle(.white.opacity(targeted ? 0.6 : 0.2))
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(targeted ? 0.08 : 0.03)))
+                .overlay(VStack(spacing: 6) {
+                    Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.5))
+                    Text(tr("Перетащи файлы на чёлку", "Drop files on the notch")).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                    Text(tr("Они полежат здесь, потом перетащи их куда нужно или отправь по AirDrop", "They'll wait here — drag them anywhere later or send via AirDrop"))
+                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+                })
+                .animation(.easeOut(duration: 0.15), value: targeted)
+        } else {
+            HStack(alignment: .top, spacing: 14) {
+                ShelfScrollView(shelf: shelf, count: shelf.items.count, reveal: reveal,
+                                onInsertionChanged: { insertion.value = $0 }) {
+                    HStack(spacing: ShelfRowLayout.gap) {
+                        ForEach(Array(shelf.items.enumerated()), id: \.element) { index, url in
+                            ShelfTile(url: url, shelf: shelf, highlighted: highlighted.value == url,
+                                      sourceBegan: sourceBegan, compose: compose, run: run)
+                                .overlay(alignment: .leading) {
+                                    if insertion.value == index { insertionMarker.offset(x: -ShelfRowLayout.gap / 2) }
+                                }
+                                .overlay(alignment: .trailing) {
+                                    if index == shelf.items.count - 1, insertion.value == shelf.items.count {
+                                        insertionMarker.offset(x: ShelfRowLayout.gap / 2)
+                                    }
+                                }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, ShelfRowLayout.inset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .frame(height: ShelfRowLayout.tileHeight + 10)
+                .task(id: reveal) {
+                    highlighted.value = reveal?.url
+                    guard reveal != nil else { return }
+                    do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch { return }
+                    highlighted.value = nil
+                }
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(targeted ? 0.08 : 0)))
+                VStack(spacing: 8) {
+                    shelfButton("AirDrop", symbol: "airplayaudio") { shelf.airDrop(shelf.items) }
+                    shelfButton(tr("Очистить", "Clear"), symbol: "trash") { withAnimation(.easeOut(duration: 0.2)) { shelf.clear() } }
+                }
+                .frame(width: 104)
+            }
+        }
+    }
+
+    private var insertionMarker: some View {
+        Capsule().fill(Theme.bar).frame(width: 2, height: 82)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func shelfButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                .frame(maxWidth: .infinity).padding(.vertical, 7)
+                .background(Capsule().fill(Color.white.opacity(0.09)))
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
+struct ShelfTile: View {
+    let url: URL
+    let shelf: ShelfStore
+    var highlighted = false
+    let sourceBegan: () -> Void
+    let compose: ([URL]) -> Void
+    let run: (ConvertAction, [URL]) -> Void
+    @StateObject private var hover = Box(false)
+    @StateObject private var thumbnail = Box<CGImage?>(nil)
+    @StateObject private var copiedAt = Box<Date?>(nil)
+
+    private var copied: Bool { copiedAt.value != nil }
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Group {
+                if let image = thumbnail.value { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+                else { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit() }
+            }
+            .frame(width: 52, height: 44)
+            Text(url.lastPathComponent)
+                .font(.system(size: 9.5, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                .lineLimit(2).multilineTextAlignment(.center)
+                .frame(width: 76)
+        }
+        .padding(.vertical, 8)
+        .frame(width: ShelfRowLayout.tileWidth, height: ShelfRowLayout.tileHeight, alignment: .top)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(hover.value ? 0.1 : 0.05)))
+        .overlay(
+            // выделенные ⌘-кликом — рамкой; тащатся все разом
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.bar, lineWidth: 2)
+                .opacity(shelf.selection.contains(url) || highlighted ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: shelf.selection.contains(url))
+                .allowsHitTesting(false)
+        )
+        .overlay(
+            FileDragSource(urls: shelf.dragURLs(url),
+                           shelf: shelf,
+                           onSelect: { shelf.toggleSelection(url) },
+                           onBegin: sourceBegan,
+                           onEnd: { urls, op in withAnimation(.easeOut(duration: 0.2)) { shelf.dragEnded(urls, operation: op) } },
+                           onOpen: { shelf.open(url) },
+                           onHover: { hover.value = $0 },
+                           menu: { menu })
+                .frame(width: ShelfRowLayout.tileWidth, height: ShelfRowLayout.tileHeight)
+        )
+        .overlay(alignment: .topTrailing) {
+            if hover.value, !shelf.isDraggingOut {
+                Button { withAnimation(.easeOut(duration: 0.2)) { shelf.remove(url) } } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.85), Color.black.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 4, y: -4)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if ShelfImage.supports(url), !shelf.isDraggingOut, hover.value || copied {
+                Button(action: copyImage) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 21, height: 21)
+                        .background(Circle().fill(.black.opacity(0.8)))
+                }
+                .buttonStyle(.plain)
+                .padding(3)
+                .help(tr("Скопировать изображение", "Copy image"))
+                .accessibilityLabel(copied ? tr("Скопировано", "Copied") : tr("Скопировать изображение", "Copy image"))
+            }
+        }
+        .task {
+            guard ShelfImage.supports(url) else { return }
+            let file = url
+            let image = await Task.detached(priority: .utility) { ShelfImage.thumbnail(file) }.value
+            if !Task.isCancelled { thumbnail.value = image }
+        }
+        .task(id: copiedAt.value) {
+            guard copied else { return }
+            do { try await Task.sleep(nanoseconds: 1_400_000_000) } catch { return }
+            copiedAt.value = nil
+        }
+        .help(tr("Перетащи, чтобы переставить или отправить файл · ⌘-клик — выделить", "Drag to reorder or send · ⌘-click to select"))
+    }
+
+    private func copyImage() {
+        guard ShelfImage.copy(url) else { NSSound.beep(); return }
+        copiedAt.value = Date()
+    }
+
+    private var menu: NSMenu {
+        let m = NSMenu()
+        m.addItem(ClosureMenuItem(tr("Открыть", "Open")) { shelf.open(url) })
+        if ShelfImage.supports(url) {
+            m.addItem(ClosureMenuItem(tr("Скопировать изображение", "Copy image")) { copyImage() })
+        }
+        m.addItem(ClosureMenuItem(tr("Показать в Finder", "Show in Finder")) { shelf.reveal(url) })
+        m.addItem(ClosureMenuItem(tr("Отправить по AirDrop", "Send via AirDrop")) { shelf.airDrop([url]) })
+        m.addItem(.separator())
+        let kind = FileKind.of(url)
+        let blocked = Converter.blockedActions([url])
+        addSubmenu(m, tr("Конвертировать", "Convert"), Catalog.filtered(Catalog.actions(kind, count: 1, mode: .formats), for: [url], blocked: blocked), [url])
+        addSubmenu(m, tr("Инструменты", "Tools"), Catalog.filtered(Catalog.actions(kind, count: 1, mode: .tools), for: [url], blocked: blocked), [url])
+        if shelf.items.count > 1 {
+            let all = shelf.items
+            if Converter.canCombinePDF(all) {
+                m.addItem(ClosureMenuItem(tr("Один PDF из файлов полки…", "One PDF from shelf files…")) { [compose] in compose(all) })
+            }
+            addSubmenu(m, tr("Все файлы полки", "All shelf files"),
+                       Catalog.actions(FileKind.of(all), count: all.count, mode: .tools).filter { $0.id == "zip" }, all)
+        }
+        m.addItem(.separator())
+        m.addItem(ClosureMenuItem(tr("Убрать с полки", "Remove from shelf")) { shelf.remove(url) })
+        return m
+    }
+
+    private func addSubmenu(_ m: NSMenu, _ title: String, _ actions: [ConvertAction], _ urls: [URL]) {
+        guard !actions.isEmpty else { return }
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        for a in actions {
+            let item = ClosureMenuItem(a.title + (a.hint.map { " — \($0)" } ?? "")) { run(a, urls) }
+            item.isEnabled = a.available
+            item.image = NSImage(systemSymbolName: a.symbol, accessibilityDescription: nil)
+            sub.addItem(item)
+        }
+        let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        parent.submenu = sub
+        m.addItem(parent)
+    }
+}
+
+// MARK: - Зоны при перетаскивании к чёлке
+
+/// Тащат файлы к чёлке: «На полку» и самые частые действия для этого типа файлов.
+struct DropZonesView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        let urls = model.dragFiles
+        let quick = Array(Catalog.quick(FileKind.of(urls), count: urls.count, urls: urls, blocked: model.dragBlocked).prefix(5))
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                DropZone(title: tr("На полку", "Shelf"), subtitle: urls.count > 1 ? tr("\(urls.count) \(Cleanup.filesRu(urls.count))", "\(urls.count) files") : nil,
+                         symbol: "tray.and.arrow.down", enabled: true) { providers in
+                    accept(providers) { model.shelf.add($0) }
+                }
+                ForEach(quick) { a in
+                    DropZone(title: a.title, subtitle: a.hint, symbol: a.symbol, enabled: a.available) { providers in
+                        accept(providers) { model.converter.run(a, $0) }
+                    }
+                }
+            }
+            if Prefs.bool(Prefs.converterWheel) {
+                Text(tr("Колесо при перетаскивании · ⇧ Форматы · ⇧⌥ Инструменты · ⌃ Действия",
+                        "Wheel while dragging · ⇧ Formats · ⇧⌥ Tools · ⌃ Actions"))
+                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.65))
+            }
+        }
+    }
+
+    private func accept(_ providers: [NSItemProvider], action: @escaping @MainActor ([URL]) -> Void) {
+        model.onNativeFileDrop?()
+        model.clearIncomingDrag()
+        Task { @MainActor in
+            let urls = await droppedFileURLs(providers)
+            guard !urls.isEmpty else {
+                model.present(Peek(style: .warning, title: tr("Файл не получен", "File couldn't be loaded"),
+                                   subtitle: tr("Перетащи файл из Finder ещё раз", "Drag the file from Finder again"),
+                                   icon: "doc.badge.exclamationmark", tint: Theme.orange, duration: 6))
+                return
+            }
+            action(urls)
+        }
+    }
+}
+
+struct DropZone: View {
+    let title: String
+    let subtitle: String?
+    let symbol: String
+    let enabled: Bool
+    let action: ([NSItemProvider]) -> Void
+    @StateObject private var targeted = Box(false)
+
+    var body: some View {
+        let on = targeted.value && enabled
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .resizable()
+                .scaledToFit()
+                .symbolRenderingMode(.monochrome)
+                .fontWeight(.medium)
+                .frame(width: 22, height: 22)
+
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(.white.opacity(enabled ? 0.95 : 0.35))
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .help(title)
+        .background {
+            shape.fill(on
+                ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0x3e / 255, green: 0x48 / 255, blue: 0x57 / 255),
+                                               Color(red: 0x18 / 255, green: 0x1d / 255, blue: 0x27 / 255)],
+                                      startPoint: .top, endPoint: .bottom))
+                : AnyShapeStyle(Color.white.opacity(0.07)))
+        }
+        .overlay {
+            // тонкая светлая кромка сверху, как у стеклянных карточек macOS
+            shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(on ? 0.35 : 0.14), Color.white.opacity(0.04)],
+                                              startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
+        }
+        .clipShape(shape)
+        .scaleEffect(on ? 1.02 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: on)
+        .onDrop(of: [UTType.fileURL], isTargeted: $targeted.value) { providers in
+            guard enabled, !providers.isEmpty else { return false }
+            FileDragView.preserveCurrentShelfDrag()
+            action(providers)
+            return true
+        }
+    }
+}
+
+// MARK: - Сжатие PDF
+
+struct PDFCompressionView: View {
+    let request: AppModel.PDFCompressionRequest
+    let choose: (PDFCompressionLevel) -> Void
+    let close: () -> Void
+
+    private var fileLabel: String {
+        if let file = request.files.first, request.files.count == 1 { return file.lastPathComponent }
+        return "\(request.files.count) PDF"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text(tr("Сжать PDF", "Compress PDF"))
+                    .font(.system(size: 14, weight: .semibold))
+                Text(fileLabel)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(fileLabel)
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(.white.opacity(0.08)))
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel(tr("Закрыть сжатие PDF", "Close PDF compression"))
+            }
+            HStack(spacing: 8) {
+                ForEach(PDFCompressionLevel.allCases) { level in
+                    Button { choose(level) } label: {
+                        VStack(spacing: 4) {
+                            Text(level.title).font(.system(size: 12, weight: .semibold))
+                            Text(level.detail).font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 49)
+                        .background(.white.opacity(level == .balanced ? 0.13 : 0.07),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(request.running)
+                }
+            }
+            HStack(spacing: 8) {
+                if request.running {
+                    ProgressView().controlSize(.small)
+                    Text(tr("Сжимаю PDF…", "Compressing PDF…"))
+                } else if let result = request.result {
+                    switch result {
+                    case .smaller(let files, let note):
+                        Text(note ?? tr("PDF сжат", "PDF compressed"))
+                        Spacer(minLength: 4)
+                        Button(tr("Показать", "Show")) { NSWorkspace.shared.activateFileViewerSelecting(files) }
+                            .buttonStyle(.borderless)
+                    case .unchanged(let count):
+                        Text(count == 1 ? tr("PDF не стал меньше при этом уровне", "This level did not make the PDF smaller")
+                            : tr("Размер не изменился у \(count) PDF", "Size unchanged for \(count) PDFs"))
+                    case .failed(let message):
+                        Label(message, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(Theme.orange)
+                    }
+                } else {
+                    Text(tr("Выбери уровень. Сильное сжатие может размыть мелкий текст на скане.",
+                            "Choose a level. Strong compression can blur small text in scans."))
+                }
+            }
+            .font(.system(size: 11))
+            .lineLimit(2)
+            .foregroundStyle(.white.opacity(0.72))
+            .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .foregroundStyle(.white)
+    }
+}
+
+// MARK: - «Один PDF»: порядок перетаскиванием
+
+/// Миниатюры файлов через Quick Look — как в Finder, для PDF и картинок.
+@MainActor
+final class ThumbCache: ObservableObject {
+    @Published private(set) var images: [URL: NSImage] = [:]
+
+    func load(_ urls: [URL]) {
+        for u in urls where images[u] == nil {
+            let request = QLThumbnailGenerator.Request(fileAt: u, size: CGSize(width: 70, height: 80), scale: 2, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
+                guard let image = rep?.nsImage else { return }
+                Task { @MainActor in self?.images[u] = image }
+            }
+        }
+    }
+}
+
+/// Перетаскивание плитки: откуда начали и на сколько пройдено мышью от точки начала.
+struct ComposeDrag {
+    var url: URL
+    var start: Int
+    var dx: CGFloat
+}
+
+/// Файлы для одного PDF: номер страницы на каждой плитке, порядок меняется перетаскиванием мышкой.
+struct ComposeView: View {
+    @ObservedObject var model: AppModel
+    @StateObject private var thumbs = ThumbCache()
+    @StateObject private var drag = Box<ComposeDrag?>(nil)
+
+    static let tileWidth: CGFloat = 70
+    static let gap: CGFloat = 10
+
+    var body: some View {
+        let files = model.composeFiles
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("PDF").font(.system(size: 13, weight: .semibold))
+                    Text(tr("\(files.count) \(Cleanup.filesRu(files.count)) · перетаскивай, чтобы задать порядок страниц",
+                            "\(files.count) files · drag to set the page order"))
+                        .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5))
+                }
+                Spacer()
+                button(tr("Отмена", "Cancel"), Color.white.opacity(0.1)) { model.cancelCompose() }
+                button(tr("Создать PDF", "Create PDF"), Theme.bar) { model.finishCompose() }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Self.gap) {
+                    ForEach(Array(files.enumerated()), id: \.element) { i, u in tile(u, index: i) }
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
+                // координаты мыши — относительно ряда, а не самой плитки: иначе плитка сама уезжает из-под курсора и дрожит
+                .coordinateSpace(name: "compose")
+            }
+        }
+        .onAppear { thumbs.load(files) }
+        .onReceive(model.$composeFiles) { thumbs.load($0) }
+    }
+
+    private func tile(_ u: URL, index: Int) -> some View {
+        let dragging = drag.value?.url == u
+        return VStack(spacing: 4) {
+            ZStack(alignment: .topLeading) {
+                Group {
+                    if let image = thumbs.images[u] {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    } else {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().aspectRatio(contentMode: .fit).padding(10)
+                    }
+                }
+                .frame(width: Self.tileWidth, height: 78)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text("\(index + 1)")
+                    .font(.system(size: 10, weight: .bold)).monospacedDigit()
+                    .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 16)
+                    .background(Capsule().fill(Color(red: 0x3e / 255, green: 0x48 / 255, blue: 0x57 / 255)))
+                    .offset(x: 4, y: 4)
+            }
+            Text(u.deletingPathExtension().lastPathComponent)
+                .font(.system(size: 9.5)).foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1).truncationMode(.middle)
+                .frame(width: Self.tileWidth)
+        }
+        .scaleEffect(dragging ? 1.06 : 1)
+        .shadow(color: .black.opacity(dragging ? 0.5 : 0), radius: 10, y: 4)
+        .offset(x: dragging ? visualOffset(u) : 0)
+        .zIndex(dragging ? 1 : 0)
+        .contentShape(Rectangle())
+        .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("compose"))
+            .onChanged { g in reorder(u, dx: g.translation.width) }
+            .onEnded { _ in withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { drag.value = nil } })
+    }
+
+    /// Плитку тянут: новое место — ближайшая позиция к точке, где начали тянуть. Шаг — ширина плитки с промежутком.
+    private func reorder(_ u: URL, dx: CGFloat) {
+        let step = Self.tileWidth + Self.gap
+        if drag.value?.url != u {
+            drag.value = ComposeDrag(url: u, start: model.composeFiles.firstIndex(of: u) ?? 0, dx: 0)
+        }
+        guard var d = drag.value else { return }
+        d.dx = dx
+        let target = min(max(d.start + Int((dx / step).rounded()), 0), model.composeFiles.count - 1)
+        if let cur = model.composeFiles.firstIndex(of: u), target != cur {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                let item = model.composeFiles.remove(at: cur)
+                model.composeFiles.insert(item, at: target)
+            }
+        }
+        drag.value = d
+    }
+
+    /// Плитка идёт за мышью, даже когда уже переставлена: её положение в ряду + остаток смещения.
+    private func visualOffset(_ u: URL) -> CGFloat {
+        guard let d = drag.value, d.url == u, let cur = model.composeFiles.firstIndex(of: u) else { return 0 }
+        return d.dx - CGFloat(cur - d.start) * (Self.tileWidth + Self.gap)
+    }
+
+    private func button(_ title: String, _ color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 12).frame(height: 26)
+                .background(Capsule().fill(color))
+        }
+        .buttonStyle(PressStyle())
+    }
+}

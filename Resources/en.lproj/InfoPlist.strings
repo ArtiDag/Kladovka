@@ -1,0 +1,7 @@
+/* Permission prompt texts — English */
+"NSCalendarsUsageDescription" = "Kladovka shows your next meeting and reminds you 5 minutes before it starts.";
+"NSCalendarsFullAccessUsageDescription" = "Kladovka shows your next meeting and reminds you 5 minutes before it starts.";
+"NSAppleEventsUsageDescription" = "Kladovka reads the sender and subject of new emails from the Mail app to show them in the notch.";
+"NSRemindersFullAccessUsageDescription" = "Kladovka shows a reminder in the notch when it becomes due.";
+"NSRemindersUsageDescription" = "Kladovka shows a reminder in the notch when it becomes due.";
+"CFBundleDisplayName" = "Kladovka";

@@ -1,0 +1,98 @@
+import SwiftUI
+
+/// Coordinates are SwiftUI's top-left system (x right, y down). AppKit drag
+/// locations must be flipped by the receiving NSView before calling target.
+/// Painting and hit testing consume the same paths, including rounded corners.
+enum WheelGeometry {
+    static let maxSectors = 6
+    static let wheelSize = CGSize(width: 380, height: 380)
+    static let innerRadius: CGFloat = 64
+    static let outerRadius: CGFloat = 176
+    static let gap: CGFloat = 12
+    static let corner: CGFloat = 14
+
+    static func size(for count: Int) -> CGSize { wheelSize }
+    static func centerPath(in bounds: CGRect) -> Path {
+        Path(ellipseIn: CGRect(x: bounds.midX - innerRadius, y: bounds.midY - innerRadius,
+                              width: innerRadius * 2, height: innerRadius * 2))
+    }
+
+    static func sectorPath(index: Int, count: Int, in bounds: CGRect) -> Path {
+        guard count > 0, count <= maxSectors, index >= 0, index < count else { return Path() }
+        if count == 1 {
+            let outer = Path(ellipseIn: CGRect(x: bounds.midX - outerRadius, y: bounds.midY - outerRadius,
+                                               width: outerRadius * 2, height: outerRadius * 2)).cgPath
+            let inner = Path(ellipseIn: CGRect(x: bounds.midX - innerRadius - 6, y: bounds.midY - innerRadius - 6,
+                                               width: (innerRadius + 6) * 2, height: (innerRadius + 6) * 2)).cgPath
+            return Path(outer.subtracting(inner))
+        }
+        let step = 360.0 / Double(count)
+        let core = Petal(center: .degrees(-90 + Double(index) * step), step: .degrees(step),
+                         inner: innerRadius + 6, outer: outerRadius, gap: gap, corner: corner).path(in: bounds).cgPath
+        let rounded = core.copy(strokingWithWidth: corner * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
+        // CoreGraphics boolean operations are available on our minimum macOS 13.
+        // A union avoids winding cancellation where fill and stroke overlap.
+        return Path(core.union(rounded))
+    }
+
+    static func target(at point: CGPoint, in bounds: CGRect, count: Int) -> WheelModel.Target {
+        guard point.x.isFinite, point.y.isFinite, bounds.width > 0, bounds.height > 0,
+              bounds.contains(point), count >= 1, count <= maxSectors else { return .none }
+        if centerPath(in: bounds).contains(point) { return .center }
+        for index in 0..<count where sectorPath(index: index, count: count, in: bounds).contains(point) {
+            return .sector(index)
+        }
+        return .none
+    }
+}
+
+/// The inset core is expanded with a round stroke by WheelGeometry.sectorPath.
+/// Parallel side offsets keep the visible gap constant from inside to outside.
+struct Petal: Shape {
+    var center: Angle
+    var step: Angle
+    var inner: CGFloat
+    var outer: CGFloat
+    var gap: CGFloat
+    var corner: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let e = gap / 2 + corner
+        let ri = inner + corner, ro = outer - corner
+        guard ri > e, ro > e, ro > ri else { return Path() }
+        let a0 = center.radians - step.radians / 2, a1 = center.radians + step.radians / 2
+        let u0 = (cos: CGFloat(cos(a0)), sin: CGFloat(sin(a0)))
+        let u1 = (cos: CGFloat(cos(a1)), sin: CGFloat(sin(a1)))
+        let n0 = (x: -u0.sin * e, y: u0.cos * e)
+        let n1 = (x: u1.sin * e, y: -u1.cos * e)
+        let sI = (ri * ri - e * e).squareRoot(), sO = (ro * ro - e * e).squareRoot()
+        func point(_ length: CGFloat, _ u: (cos: CGFloat, sin: CGFloat), _ n: (x: CGFloat, y: CGFloat)) -> CGPoint {
+            CGPoint(x: c.x + length * u.cos + n.x, y: c.y + length * u.sin + n.y)
+        }
+        func angle(_ p: CGPoint) -> Angle { .radians(Double(atan2(p.y - c.y, p.x - c.x))) }
+        let a = point(sI, u0, n0), b = point(sI, u1, n1)
+        let oa = point(sO, u0, n0), ob = point(sO, u1, n1)
+        var path = Path()
+        path.addArc(center: c, radius: ri, startAngle: angle(a), endAngle: angle(b), clockwise: false)
+        path.addArc(center: c, radius: ro, startAngle: angle(ob), endAngle: angle(oa), clockwise: true)
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct AnnularSector: Shape {
+    var start: Angle
+    var end: Angle
+    var inner: CGFloat
+    var outer: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        var path = Path()
+        path.addArc(center: c, radius: outer, startAngle: start, endAngle: end, clockwise: false)
+        path.addArc(center: c, radius: inner, startAngle: end, endAngle: start, clockwise: true)
+        path.closeSubpath()
+        return path
+    }
+}

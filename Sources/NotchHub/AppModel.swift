@@ -1,0 +1,548 @@
+import AppKit
+import Combine
+import SwiftUI
+
+struct NotchGeometry: Equatable {
+    var notchWidth: CGFloat
+    var notchHeight: CGFloat
+    var hasNotch: Bool
+
+    static let fallback = NotchGeometry(notchWidth: 185, notchHeight: 32, hasNotch: false)
+
+    static func from(_ screen: NSScreen) -> NotchGeometry {
+        let top = screen.safeAreaInsets.top
+        if top > 0, let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
+            let w = screen.frame.width - l.width - r.width
+            return NotchGeometry(notchWidth: w, notchHeight: top, hasNotch: true)
+        }
+        let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
+        return NotchGeometry(notchWidth: 185, notchHeight: max(24, menuBar), hasNotch: false)
+    }
+}
+
+/// «Живое событие»: чёлка ненадолго выезжает вниз и показывает одну строку.
+struct Peek: Identifiable, Equatable {
+    enum Style { case warning, track, meeting, timer, headphones, download, mail, recording, screenshot }
+
+    var id = UUID()
+    var style: Style
+    var title: String
+    var subtitle: String
+    var icon: String
+    var tint: Color
+    var image: NSImage?
+    var percent: Double?
+    var actionTitle: String?
+    var action: (@MainActor () -> Void)?
+    var duration: Double = 5
+    var sound: String?
+    var battery: HeadphonesBattery?   // данные компактной карточки наушников
+
+    static func == (a: Peek, b: Peek) -> Bool {
+        a.id == b.id && a.subtitle == b.subtitle && a.percent == b.percent
+    }
+}
+
+enum NotchMode { case collapsed, peek, expanded }
+enum PanelTab { case home, shelf, monitor, calendar }
+
+/// Active capture owns the compact card; actionable notifications wait their turn.
+struct DeferredPeekQueue {
+    private(set) var items: [Peek] = []
+    mutating func append(_ peek: Peek) {
+        guard peek.style != .track, peek.style != .screenshot else { return }
+        if let index = items.firstIndex(where: { $0.id == peek.id }) { items[index] = peek; return }
+        if items.count >= 10 { items.removeFirst() }
+        items.append(peek)
+    }
+    mutating func next() -> Peek? { items.isEmpty ? nil : items.removeFirst() }
+    mutating func updateHeadphones(_ battery: HeadphonesBattery) {
+        for index in items.indices where items[index].style == .headphones && items[index].title == battery.name {
+            items[index].battery = battery
+            items[index].subtitle = battery.summary
+            items[index].percent = battery.minLevel.map(Double.init)
+        }
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var isExpanded = false
+    @Published var presentationActive = false
+    var captureOverlaysHidden: Bool { presentationActive || recording.isPreparingCapture || recording.isRecording }
+    var showsCompactRecording: Bool { recording.isRecording && !presentationActive && !recording.isPreparingCapture }
+    @Published var peek: Peek?
+    @Published var tab: PanelTab = .home
+    @Published private(set) var shelfReveal: ShelfReveal?
+    struct ShelfReveal: Equatable {
+        let url: URL
+        let id = UUID()
+    }
+    @Published var geometry = NotchGeometry.fallback
+    @Published var dropTargeted = false
+    /// Файлы, которые сейчас тащат к чёлке, — для зон «сжать / в JPG / …».
+    @Published var dragFiles: [URL] = []
+    /// Действия, которые для перетаскиваемых файлов не сработают (проверка содержимого — в фоне).
+    @Published var dragBlocked: Set<String> = []
+    private var incomingDrag = ExternalDragSession()
+    private var dragInspectionTask: Task<Void, Never>?
+    var incomingDragID: UUID? { incomingDrag.id }
+    var isShelfDragInProgress: Bool { shelf.isDraggingOut || FileDragView.ownsCurrentShelfDrag }
+    var showsExternalDropZones: Bool {
+        FileDragRouting.showsExternalDropZones(incomingFiles: !dragFiles.isEmpty, ownSourceActive: isShelfDragInProgress)
+    }
+    /// Файлы для «Один PDF» в выбранном порядке; пока не пусто — в чёлке окно сборки.
+    @Published var composeFiles: [URL] = []
+    @Published var pdfCompression: PDFCompressionRequest?
+
+    struct PDFCompressionRequest {
+        let id = UUID()
+        let files: [URL]
+        var running = false
+        var result: ConverterService.PDFResult?
+    }
+
+    var isChoosingPDFCompression: Bool { tab == .shelf && pdfCompression != nil }
+    @Published var lockScreenError: String?
+    private var screenshotDuringPreparation: URL?
+
+    let media = MediaService()
+    let calendar = CalendarService()
+    let recording = SystemRecordingMonitor()
+    let timer = FocusTimer()
+    let stayAwake = StayAwakeService()
+    let shelf: ShelfStore
+    let screenshots = ScreenshotMonitor()
+    let converter = ConverterService()
+    let downloads = DownloadsMonitor()
+    let mail = MailService()
+    let mailCache = MailNotificationCache()
+    let weather = WeatherService()
+    private let headphones = HeadphonesMonitor()
+    let reminders = RemindersService()
+    private let power = PowerMonitor()
+
+    var onPresent: (@MainActor (Peek) -> Void)?
+    var onToggleRequest: (@MainActor (Bool) -> Void)?
+    var onPeekTap: (@MainActor () -> Void)?
+    var onPeekClose: (@MainActor () -> Void)?
+    var onOpenSettings: (@MainActor () -> Void)?
+    var onTogglePresentation: (@MainActor () -> Void)?
+    var onPreviewLockScreen: (@MainActor () -> Void)?
+    var onNativeFileDragEntered: (@MainActor () -> Void)?
+    var onNativeFileDrop: (@MainActor () -> Void)?
+    var onCaptureVisibilityChanged: (@MainActor () -> Void)?
+    var deferredPeeks = DeferredPeekQueue()
+
+    private var bag: [AnyCancellable] = []
+
+    // Размеры
+    static let earWidth: CGFloat = 78
+    static let expandedWidth = PanelLayout.width
+    static let peekContent: CGFloat = 58
+    static let headphonesPeekContent: CGFloat = 62
+    /// Запас окна под тень: тень должна погаснуть внутри окна, иначе её обрежет ровной линией.
+    static let shadowPad = CGSize(width: 150, height: 90)
+
+    init(shelf: ShelfStore? = nil) {
+        self.shelf = shelf ?? ShelfStore()
+        // Состояние «ушек» зависит от сервисов — пересчитываем размеры при их изменениях.
+        let pubs: [ObservableObjectPublisher] = [media.objectWillChange,
+                                                 timer.objectWillChange, stayAwake.objectWillChange, downloads.objectWillChange, calendar.objectWillChange, recording.objectWillChange,
+                                                 self.shelf.objectWillChange, mail.objectWillChange, weather.objectWillChange]
+        for p in pubs {
+            p.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        }
+        wireEvents()
+        reminders.start()   // если включено в настройках
+    }
+
+    // MARK: Состояние и размеры
+
+    var mode: NotchMode { isExpanded ? .expanded : (peek != nil ? .peek : .collapsed) }
+
+    var activitySlots: ActivitySlots {
+        .select(timer: timer.isRunning, download: !downloads.items.isEmpty || downloads.completedURL != nil,
+                awake: stayAwake.isActive)
+    }
+
+    func radii(for mode: NotchMode) -> (top: CGFloat, bottom: CGFloat) {
+        switch mode {
+        case .collapsed: return (6, 10)
+        case .peek: return (8, 22)
+        case .expanded: return (12, 30)
+        }
+    }
+
+    func size(for mode: NotchMode) -> CGSize {
+        let g = geometry
+        switch mode {
+        case .collapsed:
+            return CGSize(width: g.notchWidth + 2 * radii(for: .collapsed).top,
+                          height: g.notchHeight)
+        case .peek:
+            if peek?.style == .headphones || peek?.style == .recording {
+                return CGSize(width: max(g.notchWidth + 2 * radii(for: .peek).top, 360),
+                              height: g.notchHeight + peekContentHeight)
+            }
+            return CGSize(width: g.notchWidth + 2 * Self.earWidth + 2 * radii(for: .peek).top + 110,
+                          height: g.notchHeight + peekContentHeight)
+        case .expanded:
+            let composing = shelfReveal == nil && (!composeFiles.isEmpty || isChoosingPDFCompression)
+            let content = PanelLayout.contentHeight(tab: tab, weather: Prefs.bool(Prefs.weatherEnabled),
+                                                    meeting: calendar.next != nil, composing: composing)
+            return CGSize(width: PanelLayout.expandedWidth(tab: tab, notchWidth: g.notchWidth,
+                                                         composing: composing), height: g.notchHeight + content)
+        }
+    }
+
+    var currentSize: CGSize { size(for: mode) }
+
+    /// Подключение наушников — компактная строка с кольцом заряда.
+    var peekContentHeight: CGFloat {
+        peek?.battery != nil ? Self.headphonesPeekContent : Self.peekContent
+    }
+
+    /// Окно не меняет размер — меняется только форма внутри, поэтому анимация плавная.
+    var windowSize: CGSize {
+        let e = size(for: .expanded), p = size(for: .peek)
+        let h = geometry.notchHeight + PanelLayout.dataContentHeight
+        return CGSize(width: max(e.width, p.width, Self.expandedWidth) + Self.shadowPad.width, height: h + Self.shadowPad.height)
+    }
+
+    func present(_ p: Peek) {
+        guard !presentationActive else { return }
+        onPresent?(p)
+    }
+
+    // MARK: События → «выезд»
+
+    private func wireEvents() {
+        wireConverter()
+
+        screenshots.onCapture = { [weak self] url in self?.screenshotSaved(url) }
+        screenshots.onCaptureStarted = { [weak self] in self?.screenshotSaving() }
+
+        recording.onChange = { [weak self] _ in
+            self?.onCaptureVisibilityChanged?()
+        }
+        recording.onPreparationChange = { [weak self] in
+            guard let self else { return }
+            self.onCaptureVisibilityChanged?()
+            guard !self.recording.isPreparingCapture, let url = self.screenshotDuringPreparation else { return }
+            self.screenshotDuringPreparation = nil
+            self.announceScreenshot(url)
+        }
+        recording.onFile = { [weak self] url in
+            guard let self else { return }
+            self.shelf.add([url])
+            self.present(Peek(style: .recording, title: tr("Запись сохранена", "Recording saved"),
+                              subtitle: url.lastPathComponent, icon: "video.fill", tint: Theme.green,
+                              actionTitle: tr("Показать", "Show"), action: { NSWorkspace.shared.activateFileViewerSelecting([url]) }, duration: 8))
+        }
+
+        media.onTrackChange = { [weak self] in
+            guard let self, Prefs.bool(Prefs.musicPeek), !self.isExpanded, self.media.isPlaying else { return }
+            if let p = self.peek, p.style != .track { return }   // не перебиваем важное
+            self.present(Peek(style: .track, title: self.media.title, subtitle: self.media.artist,
+                              icon: "music.note", tint: self.media.accent ?? Theme.music,
+                              image: self.media.artwork, duration: 3))
+        }
+
+        calendar.onSoon = { [weak self] m in
+            let left = m.start.timeIntervalSinceNow
+            self?.present(Peek(style: .meeting, title: m.title,
+                               subtitle: (left > 60 ? Fmt.until(m.start, now: Date()) : tr("Начинается", "Starting")) + " · " + Fmt.time(m.start),
+                               icon: "calendar", tint: Theme.bar,
+                               actionTitle: m.link != nil ? tr("Подключиться", "Join") : nil,
+                               action: m.link.map { url in { NSWorkspace.shared.open(url) } },
+                               duration: 20, sound: "Glass"))
+        }
+
+        timer.onFinish = { [weak self] total in
+            guard let self else { return }
+            // Помодоро: 25 минут работы → 5 минут перерыва, дальше — как обычно.
+            if Prefs.bool(Prefs.pomodoro), Int(total / 60) == FocusTimer.pomodoroWork {
+                self.timer.start(minutes: FocusTimer.pomodoroBreak)
+                self.present(Peek(style: .timer, title: tr("Перерыв 5 мин", "5-minute break"),
+                                  subtitle: tr("Помодоро: работа закончена", "Pomodoro: work is done"),
+                                  icon: "cup.and.saucer.fill", tint: Theme.green, duration: 8, sound: "Glass"))
+                return
+            }
+            self.present(Peek(style: .timer, title: tr("Время вышло", "Time's up"), subtitle: tr("Таймер на \(Int(total / 60)) мин", "\(Int(total / 60))-minute timer"),
+                              icon: "timer", tint: Theme.orange, duration: 10, sound: "Glass"))
+        }
+
+        headphones.onConnect = { [weak self] b in self?.headphonesConnected(b) }
+        headphones.onBatteryUpdate = { [weak self] battery in
+            guard let self else { return }
+            self.deferredPeeks.updateHeadphones(battery)
+            guard var current = self.peek, current.style == .headphones,
+                  current.title == battery.name else { return }
+            current.battery = battery
+            current.subtitle = battery.summary
+            current.percent = battery.minLevel.map(Double.init)
+            // Сохраняем id и срок скрытия: обновление заряда не открывает карточку заново.
+            self.peek = current
+        }
+
+        reminders.onDue = { [weak self] title in
+            self?.present(Peek(style: .warning, title: title, subtitle: tr("Напоминание", "Reminder"),
+                               icon: "bell.fill", tint: Theme.orange, duration: 12, sound: "Glass"))
+        }
+
+        power.onLow = { [weak self] percent in
+            self?.present(Peek(style: .warning, title: tr("Батарея \(percent) %", "Battery \(percent)%"),
+                               subtitle: tr("Подключи зарядное устройство", "Plug in the charger"),
+                               icon: "battery.25", tint: Theme.red, duration: 10, sound: "Glass"))
+        }
+
+        mail.onNewMail = { [weak self] batch in self?.newMail(batch) }
+        mailCache.onMail = { [weak self] items in self?.mailNotices(items) }
+
+        // Завершение загрузки кратко показывается галочкой в боковом кружке.
+    }
+
+    func screenshotSaved(_ url: URL) {
+        shelf.add([url], atFront: true)
+        if recording.isPreparingCapture, !presentationActive {
+            screenshotDuringPreparation = url
+            return
+        }
+        announceScreenshot(url)
+    }
+
+    func screenshotSaving() {
+        guard !captureOverlaysHidden, !isExpanded else { return }
+        present(Peek(style: .screenshot, title: tr("Снимок сделан", "Screenshot taken"),
+                     subtitle: tr("Сохраняю на полку…", "Saving to shelf…"),
+                     icon: "viewfinder", tint: Theme.bar, duration: 10))
+    }
+
+    private func announceScreenshot(_ url: URL) {
+        guard !captureOverlaysHidden else { return }
+        if isExpanded {
+            if tab == .shelf, composeFiles.isEmpty, pdfCompression == nil, !isShelfDragInProgress, !showsExternalDropZones {
+                shelfReveal = ShelfReveal(url: url)
+            }
+            return
+        }
+        var notice = Peek(style: .screenshot, title: tr("Снимок на полке", "Screenshot on shelf"),
+                          subtitle: url.lastPathComponent, icon: "viewfinder", tint: Theme.bar,
+                          actionTitle: tr("Показать", "Show"), action: { [weak self] in self?.revealScreenshot(url) }, duration: 4)
+        if let peek, peek.style == .screenshot, peek.action == nil { notice.id = peek.id }
+        present(notice)
+    }
+
+    private func revealScreenshot(_ url: URL) {
+        guard !captureOverlaysHidden, shelf.items.contains(url) else { return }
+        shelfReveal = ShelfReveal(url: url)
+        tab = .shelf
+        onToggleRequest?(true)
+    }
+
+    func clearShelfReveal() { if shelfReveal != nil { shelfReveal = nil } }
+
+    func showDownloads() {
+        if downloads.items.isEmpty, let url = downloads.completedURL {
+            Self.reveal([url])
+        } else if !downloads.items.isEmpty {
+            present(Peek(style: .download,
+                         title: tr("Загрузки: \(downloads.items.count)", "Downloads: \(downloads.items.count)"),
+                         subtitle: downloads.items.map(\.name).joined(separator: " · "), icon: "arrow.down.circle.fill",
+                         tint: Theme.bar, percent: downloads.fraction.map { $0 * 100 }, duration: 5))
+        }
+    }
+
+    /// Показать файл в Finder: классический selectFile надёжнее activateFileViewerSelecting
+    /// из фонового (неактивирующего) приложения; файла нет — открываем его папку.
+    static func reveal(_ urls: [URL]) {
+        guard let first = urls.first else { return }
+        let root = first.deletingLastPathComponent().path
+        if FileManager.default.fileExists(atPath: first.path) {
+            NSWorkspace.shared.selectFile(first.path, inFileViewerRootedAtPath: root)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([first.deletingLastPathComponent()])
+        }
+    }
+
+    func headphonesConnected(_ b: HeadphonesBattery) {
+        present(Peek(style: .headphones, title: b.name, subtitle: b.summary,
+                     icon: b.symbol, tint: .white, percent: b.minLevel.map(Double.init),
+                     duration: 5.5, battery: b))
+    }
+
+    /// Новые письма: одно — отправитель и тема; несколько — сколько всего и самое свежее.
+    func newMail(_ batch: [(MailAccount, [MailMessage])]) {
+        guard let (account, msgs) = batch.first, let top = msgs.first else { return }
+        let total = batch.reduce(0) { $0 + $1.1.count }
+        let boxes = batch.map(\.0.name).joined(separator: ", ")
+        let title: String
+        let subtitle: String
+        if total == 1 {
+            title = top.from
+            subtitle = top.subject
+        } else {
+            title = tr("\(total) \(Self.lettersRu(total))", total == 1 ? "1 new email" : "\(total) new emails") + " · " + boxes
+            subtitle = "\(top.from): \(top.subject)"
+        }
+        present(Peek(style: .mail, title: title, subtitle: subtitle, icon: "envelope.fill", tint: account.tint,
+                     actionTitle: mail.canOpen(account) ? tr("Открыть", "Open") : nil,
+                     action: { [weak self] in
+                         if total == 1, let link = top.link { NSWorkspace.shared.open(link) } else { self?.mail.open(account) }
+                     },
+                     duration: 7, sound: "Tink"))
+    }
+
+
+    /// Письма из кэша уведомлений macOS: отправитель и тема, по клику — «Почта».
+    func mailNotices(_ items: [NotificationCache.Entry]) {
+        guard let newest = items.last else { return }
+        let total = items.count
+        let title = total == 1 ? newest.title : tr("\(total) \(Self.lettersRu(total))", "\(total) new emails") + " · " + tr("Почта", "Mail")
+        let subtitle = total == 1 ? (newest.subtitle.isEmpty ? newest.body : newest.subtitle) : "\(newest.title): \(newest.subtitle)"
+        present(Peek(style: .mail, title: title, subtitle: subtitle, icon: "envelope.fill", tint: Theme.bar,
+                     actionTitle: tr("Открыть", "Open"), action: { AppleMail.openApp() },
+                     duration: 7, sound: "Tink"))
+    }
+
+    /// «Один PDF»: показываем файлы в чёлке, порядок меняют перетаскиванием, потом «Создать PDF».
+    func startCompose(_ urls: [URL]) {
+        guard Converter.canCombinePDF(urls) else {
+            present(Peek(style: .warning, title: tr("Нужны изображения или PDF", "Choose images or PDFs"),
+                         subtitle: tr("Документы и папки сначала преобразуй отдельно.", "Convert documents and folders separately first."),
+                         icon: "exclamationmark.triangle", tint: Theme.orange, duration: 6))
+            return
+        }
+        clearShelfReveal()
+        pdfCompression = nil
+        composeFiles = urls
+        clearIncomingDrag()
+        tab = .shelf
+        onToggleRequest?(true)
+    }
+
+    func cancelCompose() { composeFiles = [] }
+
+    func finishCompose() {
+        let files = composeFiles
+        composeFiles = []
+        converter.run(ConvertAction(id: "multi.pdf.keep", title: tr("Один PDF", "One PDF"), symbol: "doc.on.doc"), files)
+    }
+
+    private func choosePDFCompression(_ files: [URL]) {
+        clearShelfReveal()
+        composeFiles = []
+        pdfCompression = PDFCompressionRequest(files: files)
+        clearIncomingDrag()
+        tab = .shelf
+        onToggleRequest?(true)
+    }
+
+    func compressPDF(_ level: PDFCompressionLevel) {
+        guard let request = pdfCompression, !request.running else { return }
+        pdfCompression?.running = true
+        pdfCompression?.result = nil
+        let action = ConvertAction(id: "pdf.compress", title: tr("Сжать PDF", "Compress PDF"),
+                                   symbol: "arrow.down.right.and.arrow.up.left")
+        converter.run(action, request.files, pdfLevel: level) { [weak self] result in
+            guard let self, self.pdfCompression?.id == request.id else { return false }
+            self.pdfCompression?.result = result
+            self.pdfCompression?.running = false
+            return self.isExpanded && self.isChoosingPDFCompression
+        }
+    }
+
+    /// Файлы потащили к чёлке: зоны показываем сразу, а ограничения по содержимому подставляем, когда посчитаем.
+    func beginShelfDrag() {
+        clearIncomingDrag()
+        shelf.dragBegan()
+    }
+
+    @discardableResult func clearIncomingDrag(expected token: UUID? = nil) -> Bool {
+        guard incomingDrag.clear(expected: token) else { return false }
+        dragInspectionTask?.cancel()
+        dragInspectionTask = nil
+        dragFiles = []
+        dragBlocked = []
+        dropTargeted = false
+        return true
+    }
+
+    func beginDrag(_ input: [URL]) {
+        guard !isShelfDragInProgress else { return }
+        let urls = Converter.ordered("multi.pdf", input.filter(\.isFileURL))
+        guard !urls.isEmpty else { return }
+        dragInspectionTask?.cancel()
+        let token = incomingDrag.begin()
+        dragFiles = urls
+        dragBlocked = []
+        dragInspectionTask = Task { [weak self] in
+            let b = await Shell.background { Converter.blockedActions(urls) }
+            guard !Task.isCancelled, let self, self.incomingDrag.isCurrent(token), !self.isShelfDragInProgress else { return }
+            self.dragBlocked = b
+        }
+    }
+
+    /// Кольцо прогресса для «Конвертирую…». Пока выезд не показывает конвертацию, ничего не делает.
+    private func converting(_ fraction: Double) {
+        guard var p = peek, p.style == .download, p.percent != nil || p.title.hasPrefix(tr("Конвертирую", "Converting")) else { return }
+        let pct = min(max(fraction, 0), 1) * 100
+        guard p.percent == nil || abs((p.percent ?? 0) - pct) >= 1 else { return }
+        p.percent = pct
+        present(p)   // та же карточка (тот же id): продлевает показ и обновляет кольцо
+    }
+
+    /// Конвертер: «Конвертирую…» → «Готово · Показать», результат сразу на полке.
+    private func wireConverter() {
+        converter.onChoosePDFCompression = { [weak self] in self?.choosePDFCompression($0) }
+        converter.onAnchoredResults = { [weak self] in self?.shelf.add($0) }
+        converter.onStart = { [weak self] action, urls in
+            self?.present(Peek(style: .download, title: tr("Конвертирую · \(action.title)", "Converting · \(action.title)"),
+                               subtitle: urls.count == 1 ? urls[0].lastPathComponent : tr("\(urls.count) \(Cleanup.filesRu(urls.count))", "\(urls.count) files"),
+                               icon: "wand.and.stars", tint: Theme.bar, duration: 30))
+        }
+        // Прогресс: кольцо в «выезде» обновляется, пока идёт конвертация, и выезд не гаснет.
+        converter.onProgress = { [weak self] fraction in self?.converting(fraction) }
+        converter.onDone = { [weak self] action, results, note in
+            guard let self else { return }
+            shelf.add(results)
+            let names = results.count == 1 ? results[0].lastPathComponent : tr("\(results.count) \(Cleanup.filesRu(results.count))", "\(results.count) files")
+            present(Peek(style: .download, title: tr("Готово · \(action.title)", "Done · \(action.title)"),
+                         subtitle: note.map { action.id == "pdf.compress" ? $0 : "\(names) · \($0)" } ?? names,
+                         icon: "checkmark.circle.fill", tint: Theme.green,
+                         actionTitle: tr("Показать", "Show"), action: { Self.reveal(results) },
+                         duration: 6, sound: "Pop"))
+        }
+        converter.onNoPDFReduction = { [weak self] count in
+            let title = count == 1 ? tr("PDF не стал меньше", "PDF size unchanged")
+                : tr("Ни один PDF не стал меньше", "No PDF became smaller")
+            self?.present(Peek(style: .download, title: title,
+                               subtitle: tr("У этого PDF нет запаса для выбранного сжатия", "The selected level did not reduce this PDF"),
+                               icon: "doc", tint: Theme.bar, duration: 7))
+        }
+        converter.onFail = { [weak self] action, message in
+            self?.present(Peek(style: .warning, title: tr("\(action.title): не получилось", "\(action.title) failed"), subtitle: message,
+                               icon: "exclamationmark.triangle.fill", tint: Theme.orange, duration: 7))
+        }
+        converter.onShelf = { [weak self] urls in self?.shelf.add(urls) }
+        converter.onCompose = { [weak self] urls in self?.startCompose(urls) }
+    }
+
+    /// «1 новое письмо», «3 новых письма», «5 новых писем».
+    nonisolated static func lettersRu(_ n: Int) -> String {
+        let d = n % 10, dd = n % 100
+        if d == 1 && dd != 11 { return "новое письмо" }
+        if (2...4).contains(d) && !(12...14).contains(dd) { return "новых письма" }
+        return "новых писем"
+    }
+
+    /// Для кнопки «Показать пример» в настройках.
+    func demoHeadphones() {
+        headphonesConnected(HeadphonesBattery(name: "AirPods Pro", left: 84, right: 81, caseLevel: 62))
+    }
+}
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
