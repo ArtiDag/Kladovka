@@ -36,7 +36,7 @@ struct WheelView: View {
                     path.fill(LinearGradient(colors: [Color.white.opacity(model.isEnabled(action) ? 0.16 : 0.07), .clear],
                                              startPoint: .top, endPoint: .bottom))
                 }
-                sectorLabel(action, index: index)
+                sectorLabel(action, index: index, sector: path)
             }
             centerView
         }
@@ -48,9 +48,9 @@ struct WheelView: View {
             .opacity(max(0.75, min(panelOpacity, 1)) * (enabled ? 1 : 0.7))
     }
 
-    private func sectorLabel(_ action: ConvertAction, index: Int) -> some View {
-        let angle = (-90 + Double(index) * 360 / Double(max(actions.count, 1))) * .pi / 180
-        let radius = (Self.inner + Self.outer) / 2 + 6
+    private func sectorLabel(_ action: ConvertAction, index: Int, sector: Path) -> some View {
+        let label = WheelGeometry.labelFrame(index: index, count: actions.count, height: model.mode == .formats ? 36 : 48,
+                                            in: bounds, sector: sector)
         let enabled = model.isEnabled(action)
         return VStack(spacing: 4) {
             if model.mode != .formats {
@@ -60,14 +60,11 @@ struct WheelView: View {
             Text(action.title)
                 .font(.system(size: model.mode == .formats ? 15 : 11.5, weight: .semibold))
                 .lineLimit(2).multilineTextAlignment(.center)
-            if let hint = action.hint {
-                Text(hint).font(.system(size: 11)).foregroundStyle(.white.opacity(enabled ? 0.7 : 0.45))
-                    .lineLimit(1)
-            }
+                .minimumScaleFactor(0.86)
         }
         .foregroundStyle(.white.opacity(enabled ? 0.95 : 0.45))
-        .frame(width: 94)
-        .position(x: bounds.midX + radius * cos(angle), y: bounds.midY + radius * sin(angle))
+        .frame(width: label.width, height: label.height)
+        .position(x: label.midX, y: label.midY)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(action.title)
         .accessibilityValue(model.unavailableReason(action) ?? "")

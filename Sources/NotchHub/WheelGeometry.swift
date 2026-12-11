@@ -10,6 +10,7 @@ enum WheelGeometry {
     static let outerRadius: CGFloat = 176
     static let gap: CGFloat = 12
     static let corner: CGFloat = 14
+    static let labelInset: CGFloat = 9
 
     static func size(for count: Int) -> CGSize { wheelSize }
     static func centerPath(in bounds: CGRect) -> Path {
@@ -33,6 +34,30 @@ enum WheelGeometry {
         // CoreGraphics boolean operations are available on our minimum macOS 13.
         // A union avoids winding cancellation where fill and stroke overlap.
         return Path(core.union(rounded))
+    }
+
+    /// A horizontal label on a diagonal sector needs less width than on the top sector.
+    /// Use the same rounded outline as drawing and hit testing to reserve the margin.
+    static func labelFrame(index: Int, count: Int, height: CGFloat, in bounds: CGRect, sector: Path) -> CGRect {
+        let angle = (-90 + Double(index) * 360 / Double(count)) * .pi / 180
+        let radius = (innerRadius + outerRadius) / 2 + 2
+        let center = CGPoint(x: bounds.midX + radius * cos(angle), y: bounds.midY + radius * sin(angle))
+        func frame(width: CGFloat) -> CGRect {
+            CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
+        }
+        func fits(width: CGFloat) -> Bool {
+            let padded = frame(width: width).insetBy(dx: -labelInset, dy: -labelInset)
+            let xs = [padded.minX, padded.midX, padded.maxX, min(padded.maxX, max(padded.minX, bounds.midX))]
+            let ys = [padded.minY, padded.midY, padded.maxY, min(padded.maxY, max(padded.minY, bounds.midY))]
+            return xs.allSatisfy { x in ys.allSatisfy { y in sector.contains(CGPoint(x: x, y: y)) } }
+        }
+        var minWidth: CGFloat = 0
+        var maxWidth: CGFloat = 94
+        for _ in 0..<8 {
+            let candidate = (minWidth + maxWidth) / 2
+            if fits(width: candidate) { minWidth = candidate } else { maxWidth = candidate }
+        }
+        return frame(width: floor(minWidth))
     }
 
     static func target(at point: CGPoint, in bounds: CGRect, count: Int) -> WheelModel.Target {

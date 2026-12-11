@@ -94,7 +94,7 @@ enum WheelRegressionChecks {
     }
 
     static func geometry(_ reporter: WheelCheckReporter) throws {
-        for count in [1, 2, 6] {
+        for count in 1...WheelGeometry.maxSectors {
             let size = WheelGeometry.size(for: count)
             for origin in [CGPoint.zero, CGPoint(x: 37, y: 51)] {
                 let bounds = CGRect(origin: origin, size: size)
@@ -107,12 +107,19 @@ enum WheelRegressionChecks {
                                    "\(count) actions: initial pointer is in the cancel area")
                 for index in 0..<count {
                     let point = actionPoint(index, count: count, in: bounds)
-                    try reporter.check(WheelGeometry.sectorPath(index: index, count: count, in: bounds).contains(point)
+                    let sector = WheelGeometry.sectorPath(index: index, count: count, in: bounds)
+                    try reporter.check(sector.contains(point)
                                        && WheelGeometry.target(at: point, in: bounds, count: count) == .sector(index),
                                        "\(count) actions: painted action \(index) and hit test agree")
                     let native = CGPoint(x: point.x, y: bounds.minY + bounds.maxY - point.y)
                     try reporter.check(receiver.target(at: native) == .sector(index),
                                        "\(count) actions: AppKit bottom-left coordinates reach the same painted action \(index)")
+                    let label = WheelGeometry.labelFrame(index: index, count: count, height: 48, in: bounds, sector: sector)
+                    let padded = label.insetBy(dx: -WheelGeometry.labelInset, dy: -WheelGeometry.labelInset)
+                    let fits = [padded.minX, padded.midX, padded.maxX].allSatisfy { x in
+                        [padded.minY, padded.midY, padded.maxY].allSatisfy { y in sector.contains(CGPoint(x: x, y: y)) }
+                    }
+                    try reporter.check(label.width >= 48 && fits, "\(count) actions: label \(index) maintains room on all sides")
                 }
                 try reporter.check(WheelGeometry.target(at: CGPoint(x: bounds.minX - 1, y: bounds.midY), in: bounds, count: count) == .none,
                                    "\(count) actions: outside bounds rejects drop")
