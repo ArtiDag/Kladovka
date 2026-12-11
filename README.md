@@ -4,7 +4,7 @@ Kladovka turns the MacBook notch into a compact panel for media controls, calend
 
 ## Download
 
-Download [Kladovka 1.0.0](https://github.com/ArtiDag/Kladovka/releases/tag/v1.0.0) for **Apple Silicon** and **macOS 13 or later**. The PKG installs Kladovka in Applications.
+Download [Kladovka 1.0.0](https://github.com/ArtiDag/Kladovka/releases/tag/1.0.0) for **Apple Silicon** and **macOS 13 or later**. The PKG installs Kladovka in Applications.
 
 This first package is a preview build without Apple Developer ID signing or notarization. macOS Gatekeeper may block installation. The release includes a SHA-256 checksum alongside the package.
 
@@ -20,11 +20,11 @@ Kladovka includes English and Russian interfaces. Pick a language under **Settin
 
 ## Screenshots
 
-![Music, weather, and the next meeting](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/01-panel.png)
+![Music, weather, and the next meeting](https://github.com/ArtiDag/Kladovka/releases/download/1.0.0/01-panel.png)
 
-![Calendar](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/02-calendar.png)
+![Calendar](https://github.com/ArtiDag/Kladovka/releases/download/1.0.0/02-calendar.png)
 
-![File tools wheel](https://github.com/ArtiDag/Kladovka/releases/download/v1.0.0/03-wheel.png)
+![File tools wheel](https://github.com/ArtiDag/Kladovka/releases/download/1.0.0/03-wheel.png)
 
 ## Build and test
 
