@@ -9,6 +9,12 @@
 
 > **Preview build.** This installer is unsigned and has not been notarized by Apple. Gatekeeper may block installation.
 
+## See it in action
+
+![The Kladovka panel opens when the cursor hovers over the MacBook notch](docs/images/notch-opening.gif)
+
+[Design case study on Dprofile](https://dprofile.ru/case/199170/kladovka-dynamic-island)
+
 ## What you can do
 
 | Use Kladovka to | How it works |
