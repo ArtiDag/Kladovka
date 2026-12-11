@@ -9,8 +9,6 @@
 
 > **Preview build.** This installer is unsigned and has not been notarized by Apple. Gatekeeper may block installation.
 
-![Kladovka's expanded music and meeting panel on a MacBook, from the design portfolio](docs/images/portfolio-notched-display.jpg)
-
 ## What you can do
 
 | Use Kladovka to | How it works |
