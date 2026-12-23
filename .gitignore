@@ -1,0 +1,21 @@
+.DS_Store
+._*
+.build/
+build/
+dist/
+output/
+Установщик/
+*.pkg
+*.dmg
+*.log
+.env
+.env.*
+*.p12
+*.p8
+
+# Рабочие заметки и отчёты прошлых проверок: в них пути и имена файлов с этого Mac
+Design/
+Tests/live-check/
+Tests/*.md
+Tests/*.txt
+Tests/*.json
