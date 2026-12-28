@@ -162,14 +162,14 @@ private struct ConversionProgressCard: View {
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: job.action.symbol).foregroundStyle(.secondary).frame(width: 16)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(title).font(.system(size: TextSize.body, weight: .semibold)).lineLimit(1)
+                    Text(detail).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(2)
                         .help(job.result?.firstError ?? detail)
                 }
                 Spacer(minLength: 4)
                 if job.result != nil || (job.canStop && !job.stopRequested) {
                     Button(action: job.result == nil ? job.stop : dismiss) {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill").font(.system(size: TextSize.large)).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .help(closeLabel)
@@ -179,7 +179,7 @@ private struct ConversionProgressCard: View {
             if let result = job.result {
                 if !result.files.isEmpty {
                     Button(tr("Показать", "Show")) { reveal(result.files) }
-                        .controlSize(.small)
+                        .buttonStyle(SilverButtonStyle())
                 }
             } else if let fraction = job.fraction {
                 ProgressView(value: fraction).controlSize(.small)
@@ -189,8 +189,8 @@ private struct ConversionProgressCard: View {
         }
         .padding(12)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.12)) }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.large))
+        .overlay { RoundedRectangle(cornerRadius: Radius.large).strokeBorder(Theme.fillStrong) }
     }
 
     private var title: String {
@@ -202,7 +202,7 @@ private struct ConversionProgressCard: View {
 
     private var detail: String {
         if let result = job.result {
-            if result.files.isEmpty, result.unchanged == 0, let error = result.firstError { return error }
+            if result.files.isEmpty, result.unchanged == 0, let error = result.firstError { return error.capitalizedFirst }
             var lines: [String] = []
             if !result.files.isEmpty { lines.append(tr("Сохранено \(result.files.count)", "\(result.files.count) saved")) }
             if result.unchanged > 0 { lines.append(tr("Без изменений \(result.unchanged)", "\(result.unchanged) unchanged")) }

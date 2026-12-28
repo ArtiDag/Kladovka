@@ -163,7 +163,7 @@ final class ScreenshotMonitor {
         }
     }
 
-    private nonisolated static func saveDirectory() -> URL {
+    nonisolated static func saveDirectory() -> URL {
         if let path = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"), !path.isEmpty {
             let expanded = (path as NSString).expandingTildeInPath
             var isDirectory: ObjCBool = false

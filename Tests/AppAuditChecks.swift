@@ -81,8 +81,9 @@ private struct AuditFailure: Error { let message: String }
             try check(entry?.recID == 42 && entry?.title == "Sender" && entry?.subtitle == "Subject", "notification decode")
             try check(NotificationCache.entry(43, Data("broken".utf8)) == nil, "corrupt notification")
         }
+        for (name, check) in ReviewFixChecks.all { await run("Review: " + name, check) }
         await run("Shelf order, deduplication, group selection and cancelled drag") {
-            let suite = "Kladovka.ShelfAudit." + UUID().uuidString
+            let suite = TestSettings.suite("Kladovka.ShelfAudit." + UUID().uuidString)
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
             let shelf = ShelfStore(defaults: defaults)
@@ -96,7 +97,7 @@ private struct AuditFailure: Error { let message: String }
             shelf.remove(a); try check(!shelf.selection.contains(a), "stale selection")
         }
         await run("Shelf drop order, insertion gaps and mouse wheel scrolling") {
-            let suite = "Kladovka.ShelfDropAudit." + UUID().uuidString
+            let suite = TestSettings.suite("Kladovka.ShelfDropAudit." + UUID().uuidString)
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
             let shelf = ShelfStore(defaults: defaults)
@@ -131,7 +132,7 @@ private struct AuditFailure: Error { let message: String }
         await run("Screenshot files arrive on the shelf once and copy as an image") {
             let directory = root.resolvingSymlinksInPath().appendingPathComponent("Screenshots", isDirectory: true).standardizedFileURL
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let suite = "Kladovka.ScreenshotAudit." + UUID().uuidString
+            let suite = TestSettings.suite("Kladovka.ScreenshotAudit." + UUID().uuidString)
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
             let shelf = ShelfStore(defaults: defaults)
@@ -191,7 +192,7 @@ private struct AuditFailure: Error { let message: String }
             try check(after == original, "source screenshot preserved")
         }
         await run("Screenshot notice opens the matching shelf tile and stays quiet in presentation mode") {
-            let suite = "Kladovka.ScreenshotPeekAudit." + UUID().uuidString
+            let suite = TestSettings.suite("Kladovka.ScreenshotPeekAudit." + UUID().uuidString)
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
             let model = AppModel(shelf: ShelfStore(defaults: defaults))

@@ -70,14 +70,14 @@ struct CompactRecordingControls: View {
                 HStack(spacing: 4) {
                     Circle().fill(Theme.red).frame(width: 4, height: 4)
                     Text(Fmt.clock(recording.elapsed(at: context.date)))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .font(.system(size: TextSize.small, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.white)
                         .lineLimit(1).minimumScaleFactor(0.75)
                 }
                 .padding(.horizontal, 4)
                 .frame(width: layout.timerFrame.width, height: layout.height)
                 .background(PanelSurfaceStyle.fill(panelOpacity), in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+                .overlay(Capsule(style: .circular).strokeBorder(Theme.fill, lineWidth: 1))
                 .accessibilityLabel(tr("Время записи", "Recording time"))
                 .accessibilityValue(Fmt.clock(recording.elapsed(at: context.date)))
             }
@@ -87,7 +87,7 @@ struct CompactRecordingControls: View {
             Button { recording.stopRecording() } label: {
                 ZStack {
                     Circle().fill(PanelSurfaceStyle.fill(panelOpacity))
-                    Circle().stroke(Color.white.opacity(0.09), lineWidth: 1)
+                    Circle().stroke(Theme.fill, lineWidth: 1)
                     Circle().stroke(ActivityRing.tone(Theme.red), lineWidth: ActivityRing.width).padding(ActivityRing.inset)
                     if recording.isStopping {
                         ProgressView().controlSize(.mini).scaleEffect(0.65)
@@ -136,14 +136,14 @@ struct ActivityBubble: View {
         Button(action: action) {
             ZStack {
                 Circle().fill(PanelSurfaceStyle.fill(panelOpacity))
-                Circle().stroke(Color.white.opacity(0.09), lineWidth: 1)
+                Circle().stroke(Theme.fill, lineWidth: 1)
                 if spinning {
                     WorkingSpinner(symbol: "circle.dotted", color: ActivityRing.tone(color))
                         .frame(width: diameter - 8, height: diameter - 8)
                 } else {
                     // Без хода — цельное кольцо; у таймера и загрузки остаток дорожки тусклее.
                     let done = min(max(fraction ?? 1, 0), 1)
-                    Circle().trim(from: done, to: 1).stroke(Color.white.opacity(0.13), lineWidth: ActivityRing.width)
+                    Circle().trim(from: done, to: 1).stroke(Theme.fillStrong, lineWidth: ActivityRing.width)
                         .rotationEffect(.degrees(-90)).padding(ActivityRing.inset)
                     Circle().trim(from: 0, to: done)
                         .stroke(ActivityRing.tone(color), style: StrokeStyle(lineWidth: ActivityRing.width, lineCap: done < 1 ? .round : .butt))
@@ -196,11 +196,11 @@ struct ActivityBubblesView: View {
         case .download:
             let active = !model.downloads.items.isEmpty
             let fraction = model.downloads.fraction
-            ActivityBubble(symbol: active ? "arrow.down" : "checkmark", color: active ? Theme.bar : Theme.green,
+            ActivityBubble(symbol: active ? "arrow.down" : "checkmark", color: active ? Theme.silver : Theme.green,
                            symbolColor: active ? .white : Theme.green,
                            fraction: active ? fraction : 1, spinning: active && fraction == nil, diameter: diameter,
                            label: active
-                            ? tr("Загрузки: \(model.downloads.items.count) · нажмите для подробностей", "Downloads: \(model.downloads.items.count) · click for details")
+                            ? tr("Загрузки: \(model.downloads.items.count) · нажми для подробностей", "Downloads: \(model.downloads.items.count) · click for details")
                             : tr("Загрузка завершена · показать в Finder", "Download complete · show in Finder")) {
                 model.showDownloads()
             }
@@ -212,13 +212,13 @@ struct ActivityBubblesView: View {
             }
             .overlay(alignment: .topTrailing) {
                 if count > 1 {
-                    Text("\(count)").font(.system(size: 8.5, weight: .bold, design: .rounded)).foregroundStyle(.black)
-                        .frame(minWidth: 13, minHeight: 13).background(Circle().fill(Theme.orange)).offset(x: 3, y: -1).allowsHitTesting(false)
+                    Text("\(count)").font(.system(size: TextSize.mini, weight: .bold, design: .rounded)).foregroundStyle(.black)
+                        .frame(minWidth: 15, minHeight: 15).background(Circle().fill(Theme.orange)).offset(x: 3, y: -1).allowsHitTesting(false)
                 }
             }
         case .awake:
             ActivityBubble(symbol: "cup.and.saucer.fill", color: .white, diameter: diameter,
-                           label: tr("Экран не гаснет · нажмите, чтобы выключить режим", "Display stays awake · click to turn off")) {
+                           label: tr("Не выключать экран: включено · нажми, чтобы выключить", "Keep display awake is on · click to turn off")) {
                 model.stayAwake.stop()
             }
         }

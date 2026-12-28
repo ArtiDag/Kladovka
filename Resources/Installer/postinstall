@@ -1,0 +1,15 @@
+#!/bin/bash
+# После установки: закрыть работающую старую версию и открыть новую.
+# Без этого обновление ложится на диск, а в памяти до перезагрузки живёт прежняя программа.
+[[ "${3:-/}" == "/" ]] || exit 0                       # ставят на другой диск
+APP="/Applications/Kladovka.app"
+RUNNING="^$APP/Contents/MacOS/NotchHub"
+USER_ID=$(stat -f %u /dev/console 2>/dev/null) || exit 0
+[[ "$USER_ID" -ge 501 ]] || exit 0                     # никто не вошёл
+pkill -u "$USER_ID" -f "$RUNNING"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -u "$USER_ID" -f "$RUNNING" >/dev/null || break
+  sleep 0.5
+done
+launchctl asuser "$USER_ID" sudo -u "#$USER_ID" /usr/bin/open "$APP"
+exit 0                                                  # открыть не вышло — установка всё равно удалась

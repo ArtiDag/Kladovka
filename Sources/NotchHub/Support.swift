@@ -26,6 +26,8 @@ enum Prefs {
     static let mailEnabled = "mailEnabled"
     static let mailBadge = "mailBadge"   // dot / number / hidden
     static let mailNotify = "mailNotify"
+    static let mailPausedUntil = "mailPausedUntil"     // нет значения — паузы нет
+    static let mailPausedMissed = "mailPausedMissed"
     static let mailAccounts = "mailAccounts"
     static let mailFromApple = "mailFromApple"
     static let mailFromCache = "mailFromCache"
@@ -34,6 +36,8 @@ enum Prefs {
     static let wheelKeysTools = "wheelKeysTools"
     static let wheelKeysActions = "wheelKeysActions"
     static let wheelHints = "wheelHints"
+    static let wheelUsed = "wheelUsed"               // колесо уже открывали — подсказка не нужна
+    static let wheelHintsShown = "wheelHintsShown"
     static let mailLaunchApple = "mailLaunchApple"
     static let hotkeyEnabled = "hotkeyEnabled"
     static let hotkeyMods = "hotkeyMods"     // NSEvent.ModifierFlags.deviceIndependentFlagsMask
@@ -64,7 +68,34 @@ enum Prefs {
     static let lockScreenAlerts = "lockScreenAlerts"
     static let lockScreenAlertText = "lockScreenAlertText"
     static let keepAlerts = "keepAlerts"
+    static let quietInFullscreen = "quietInFullscreen"
     static let checkUpdates = "checkUpdates"
+    static let welcomeStarted = "welcomeStarted"
+    static let welcomeDone = "welcomeDone"
+
+    /// До `register`: первый ли это запуск. Новой установке календарь, загрузки, снимки и «Почта» выключены,
+    /// пока человек не выбрал их в знакомстве, — иначе macOS с порога засыпает его запросами.
+    /// Кто уже пользуется, ничего не заметит: прежние значения по умолчанию записываем явно.
+    static func isFirstRun(_ d: UserDefaults = .standard, domain: String? = Bundle.main.bundleIdentifier) -> Bool {
+        guard !d.bool(forKey: welcomeDone) else { return false }
+        let saved = (domain.flatMap { d.persistentDomain(forName: $0) } ?? [:]).filter { key, _ in !["NS", "Apple", "com.apple"].contains(where: key.hasPrefix) }
+        if saved.isEmpty || saved[welcomeStarted] != nil {
+            d.set(true, forKey: welcomeStarted)
+            return true
+        }
+        let before: [String: Any] = [
+            calendarEnabled: true, downloadsEnabled: true, screenshotsOnShelf: true, screenshotsCopied: true,
+            hotkeyMods: 655_360, hotkeyCode: 40, hotkeyName: "⇧⌥K",
+            quickHotkeyMods: 655_360, quickHotkeyCode: 45, quickHotkeyName: "⇧⌥N",
+            toolsHotkeyMods: 655_360, toolsHotkeyCode: 8, toolsHotkeyName: "⇧⌥C",
+            // «Почтой» пользуются, если хоть раз удалось её прочитать; иначе незачем просить доступ каждую минуту.
+            mailFromApple: saved.keys.contains { $0.hasPrefix("mailMarkApple.") }, mailFromCache: saved["mailCacheLastRec"] != nil,
+            wheelUsed: saved[Catalog.usageKey] != nil,   // уже преобразует файлы — подсказка о колесе ни к чему
+        ]
+        for (key, value) in before where saved[key] == nil { d.set(value, forKey: key) }
+        d.set(true, forKey: welcomeDone)
+        return false
+    }
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -74,36 +105,36 @@ enum Prefs {
             musicPeek: true,
             musicSource: MusicSource.automatic.rawValue,
             mediaKeys: false,
-            calendarEnabled: true,
+            calendarEnabled: false,
             systemRecording: true,
             airpodsEnabled: true,
-            downloadsEnabled: true,
-            screenshotsOnShelf: true,
-            screenshotsCopied: true,
+            downloadsEnabled: false,
+            screenshotsOnShelf: false,
+            screenshotsCopied: false,
             panelOpacity: 1.0,
             mailEnabled: true,
             mailBadge: "dot",
             mailNotify: true,
-            mailFromApple: true,
-            mailFromCache: true,
+            mailFromApple: false,
+            mailFromCache: false,
             converterWheel: true,
             wheelKeysFormats: WheelKeys.shift.rawValue,
             wheelKeysTools: WheelKeys.shiftOption.rawValue,
             wheelKeysActions: WheelKeys.shiftCommand.rawValue,
             wheelHints: true,
-            mailLaunchApple: true,
+            mailLaunchApple: false,
             hotkeyEnabled: true,
-            hotkeyMods: 655_360,      // ⇧⌥ — NSEvent.ModifierFlags
+            hotkeyMods: 393_216,      // ⌃⇧ — NSEvent.ModifierFlags. Не ⇧⌥: так печатают «≠» и польские буквы
             hotkeyCode: 40,           // K
-            hotkeyName: "⇧⌥K",
+            hotkeyName: "⌃⇧K",
             quickHotkeyEnabled: true,
-            quickHotkeyMods: 655_360,
+            quickHotkeyMods: 393_216,
             quickHotkeyCode: 45,      // N
-            quickHotkeyName: "⇧⌥N",
+            quickHotkeyName: "⌃⇧N",
             toolsHotkeyEnabled: true,
-            toolsHotkeyMods: 655_360,
+            toolsHotkeyMods: 393_216,
             toolsHotkeyCode: 8,       // C
-            toolsHotkeyName: "⇧⌥C",
+            toolsHotkeyName: "⌃⇧C",
             pomodoro: false,
             stayAwakeAtLaunch: false,
             remindersEnabled: false,
@@ -121,6 +152,7 @@ enum Prefs {
             lockScreenAlerts: true,
             lockScreenAlertText: true,
             keepAlerts: true,
+            quietInFullscreen: true,
             checkUpdates: true,
         ])
     }
@@ -237,19 +269,28 @@ enum Log {
         ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Kladovka.log")
         : FileManager.default.temporaryDirectory.appendingPathComponent("Kladovka-checks.log")
 
+    private static let lock = NSLock()
+
     static func write(_ message: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
         guard let data = "\(stamp) \(message)\n".data(using: .utf8) else { return }
         do {
+            lock.lock()
+            defer { lock.unlock() }
             let fm = FileManager.default
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !fm.fileExists(atPath: file.path) { try Data().write(to: file) }
-            if let old = try? Data(contentsOf: file), old.count > 512_000 {
-                try old.suffix(256_000).write(to: file)
+            if !fm.fileExists(atPath: file.path) {
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data().write(to: file)
             }
-            let h = try FileHandle(forWritingTo: file)
+            var h = try FileHandle(forWritingTo: file)
             defer { try? h.close() }
-            try h.seekToEnd()
+            if try h.seekToEnd() > 512_000 {
+                let rest = try Data(contentsOf: file).suffix(256_000)
+                try Data(rest.drop { $0 != 10 }.dropFirst()).write(to: file)   // с начала целой строки
+                try? h.close()
+                h = try FileHandle(forWritingTo: file)
+                try h.seekToEnd()
+            }
             try h.write(contentsOf: data)
         } catch {
             NSLog("Kladovka log: %@", error.localizedDescription)
@@ -295,6 +336,12 @@ enum Fmt {
         return Lang.isRussian ? "сброс: " + weekday.ru.string(from: d).lowercased() : "resets " + weekday.en.string(from: d)
     }
 
+    /// «1 минута», «3 минуты», «25 минут».
+    static func minutes(_ n: Int) -> String {
+        let ru = n % 10 == 1 && n % 100 != 11 ? "минута" : (2...4).contains(n % 10) && !(12...14).contains(n % 100) ? "минуты" : "минут"
+        return tr("\(n) \(ru)", n == 1 ? "1 minute" : "\(n) minutes")
+    }
+
     static func clock(_ s: Double) -> String {
         let t = max(0, Int((s.isFinite ? s : 0).rounded(.up)))
         if t >= 3600 { return String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) }
@@ -306,23 +353,6 @@ enum Fmt {
         if s <= 0 { return tr("сейчас", "now") }
         if s < 60 { return tr("через минуту", "in a minute") }
         return tr("через ", "in ") + compactDuration(s)
-    }
-}
-
-// MARK: - Цвета
-
-enum Theme {
-    static let spinner = Color(red: 0.85, green: 0.47, blue: 0.34)
-    static let music = Color(white: 0.92)   // если цвет обложки неизвестен
-    static let bar = Color(red: 0.25, green: 0.52, blue: 0.96)
-    static let green = Color(red: 0.35, green: 0.85, blue: 0.5)
-    static let orange = Color(red: 1.0, green: 0.62, blue: 0.2)
-    static let red = Color(red: 1.0, green: 0.36, blue: 0.33)
-
-    static func usage(_ percent: Double) -> Color {
-        if percent < 80 { return bar }
-        if percent < 95 { return orange }
-        return red
     }
 }
 

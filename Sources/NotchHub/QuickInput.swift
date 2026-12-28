@@ -294,7 +294,7 @@ final class QuickInputModel: ObservableObject {
     // MARK: Высота вкладки — по содержимому, без пустого места снизу
 
     static let maxHeight: CGFloat = 480
-    static func textHeight(_ text: String, width: CGFloat, size: CGFloat = 14) -> CGFloat {
+    static func textHeight(_ text: String, width: CGFloat, size: CGFloat = TextSize.regular) -> CGFloat {
         // Очень длинный текст всё равно упрётся в предел: мерить его целиком незачем.
         let part = text.isEmpty ? " " : String(text.prefix(4000)) + (text.hasSuffix("\n") ? " " : "")
         return ceil((part as NSString).boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -305,7 +305,7 @@ final class QuickInputModel: ObservableObject {
         let text = max(Self.textHeight(translator.input, width: 252), Self.textHeight(translator.output, width: 252))
         return min(300, max(translator.phase == .needsDownload || translator.phase == .downloading ? 118 : 96, text + 46))
     }
-    var expressionHeight: CGFloat { min(60, max(24, Self.textHeight(expression, width: 330, size: 16) + 4)) }
+    var expressionHeight: CGFloat { min(60, max(24, Self.textHeight(expression, width: 330, size: TextSize.large) + 4)) }
     static let pickerRow: CGFloat = 20
     func pickerHeight(month: Date) -> CGFloat { 46 + CGFloat(Self.weeks(month).count) * Self.pickerRow }
     static func weeks(_ month: Date) -> [[Date]] {
@@ -316,9 +316,9 @@ final class QuickInputModel: ObservableObject {
     var noteFieldHeight: CGFloat { min(140, max(22, Self.textHeight(noteText, width: 490) + 4)) }
 
     static let noteTextWidth: CGFloat = 400
-    static func noteHeight(_ text: String) -> CGFloat { max(29, textHeight(text, width: noteTextWidth, size: 12.5) + 14) }
+    static func noteHeight(_ text: String) -> CGFloat { max(29, textHeight(text, width: noteTextWidth, size: TextSize.regular) + 14) }
     /// Не помещается в строку списка — у заметки есть стрелка «раскрыть».
-    static func isLong(_ text: String) -> Bool { text.contains("\n") || textHeight(text, width: noteTextWidth, size: 12.5) > 22 }
+    static func isLong(_ text: String) -> Bool { text.contains("\n") || textHeight(text, width: noteTextWidth, size: TextSize.regular) > 22 }
 
     var contentHeight: CGFloat {
         let frame = PanelLayout.topInset + PanelLayout.bottomInset + 24 + 10

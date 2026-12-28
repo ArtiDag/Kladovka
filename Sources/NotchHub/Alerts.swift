@@ -1,9 +1,9 @@
 import Combine
 import SwiftUI
 
-/// Напоминание или встреча, на которые ещё не ответили.
+/// Напоминание, встреча или закончившийся таймер, на которые ещё не ответили.
 struct PendingAlert: Identifiable, Equatable, Codable {
-    enum Source: String, Codable { case note, reminder, meeting }
+    enum Source: String, Codable { case note, reminder, meeting, timer }
     var id: String
     var source: Source
     var title: String
@@ -12,13 +12,15 @@ struct PendingAlert: Identifiable, Equatable, Codable {
     var link: URL?
     var note: UUID?
     var snoozedUntil: Date?
+    var minutes: Int?        // таймер: на сколько был заведён
+    var afterBreak: Bool?    // таймер: закончился перерыв «Помодоро»
 
     /// Через 10 минут после начала звать на встречу уже поздно.
     static let meetingLimit: TimeInterval = 600
     var expires: Date? { source == .meeting ? date.addingTimeInterval(Self.meetingLimit) : nil }
 
-    var icon: String { source == .meeting ? "calendar" : "bell.fill" }
-    var tint: Color { source == .meeting ? Theme.bar : Theme.orange }
+    var icon: String { source == .meeting ? "calendar" : source == .timer ? "timer" : "bell.fill" }
+    var tint: Color { source == .meeting ? Theme.silver : Theme.orange }
 
     func subtitle(at now: Date) -> String {
         if source == .meeting {
@@ -26,16 +28,25 @@ struct PendingAlert: Identifiable, Equatable, Codable {
             return (left > 60 ? Fmt.until(date, now: now) : left > -60 ? tr("Начинается", "Starting") : tr("Уже идёт", "In progress")) + " · " + Fmt.time(date)
         }
         let late = !allDay && now.timeIntervalSince(date) > 120
+        if source == .timer {
+            let what = afterBreak == true ? tr("Начнём следующий круг?", "Ready for the next round?") : tr("Таймер на \(minutes ?? 0) мин", "\(minutes ?? 0)-minute timer")
+            return what + (late ? tr(" · с \(Fmt.time(date))", " · since \(Fmt.time(date))") : "")
+        }
         return tr("Напоминание", "Reminder") + (late ? ", " + ReminderParser.label(date) : "")
     }
 
     static func meeting(_ m: Meeting) -> Self { Self(id: "meeting-" + m.id, source: .meeting, title: m.title, date: m.start, link: m.link) }
+    static let timerID = "timer"
+    static func timer(_ done: FocusTimer.Finished) -> Self {
+        Self(id: timerID, source: .timer, title: done.phase == .rest ? tr("Перерыв окончен", "Break is over") : tr("Время вышло", "Time's up"),
+             date: done.date, minutes: done.minutes, afterBreak: done.phase == .rest)
+    }
     static func reminder(_ key: String, title: String, date: Date, allDay: Bool) -> Self {
         Self(id: "reminder-" + key, source: .reminder, title: title, date: date, allDay: allDay)
     }
 }
 
-/// Всё, что ждёт ответа. Заметки хранят это у себя, напоминания Apple и встречи — здесь.
+/// Всё, что ждёт ответа. Заметки хранят это у себя, напоминания Apple, встречи и таймер — здесь.
 @MainActor
 final class AlertCenter: ObservableObject {
     static let key = "pendingAlerts.v1"
@@ -138,7 +149,7 @@ final class AlertCenter: ObservableObject {
 
     /// Встречи не храним: календарь сам напомнит о них после перезапуска.
     private func save() {
-        let kept = stored.filter { $0.source == .reminder }
+        let kept = stored.filter { $0.source != .meeting }
         if kept.isEmpty { defaults.removeObject(forKey: Self.key) } else if let data = try? JSONEncoder().encode(kept) { defaults.set(data, forKey: Self.key) }
     }
 }

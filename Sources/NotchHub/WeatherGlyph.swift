@@ -9,7 +9,7 @@ struct WeatherIconFrame: View {
 
     private static let size = CGSize(width: 25, height: 22)
     /// Тот же белый, что у иконок панели.
-    private let ink = Color.white.opacity(0.95)
+    private let ink = Theme.text
     private var t: Double { scene ?? 0 }
 
     var body: some View {

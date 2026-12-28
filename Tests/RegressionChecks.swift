@@ -258,7 +258,7 @@ private func require(_ value: Bool, _ message: String) throws {
     }
 
     static func musicSourceSelection() async throws {
-        let domain = "kladovka-music-source-audit-" + UUID().uuidString
+        let domain = TestSettings.suite("kladovka-music-source-audit-" + UUID().uuidString)
         guard let defaults = UserDefaults(suiteName: domain), let yandexID = MusicSource.yandex.bundleID else {
             throw RegressionFailure(message: "Could not construct isolated music-source preferences")
         }
@@ -613,7 +613,7 @@ private func require(_ value: Bool, _ message: String) throws {
     }
 
     static func stayAwake() throws {
-        let suite = "Kladovka.StayAwakeAudit.\(UUID().uuidString)"
+        let suite = TestSettings.suite("Kladovka.StayAwakeAudit." + UUID().uuidString)
         let startupDefaults = UserDefaults(suiteName: suite)!
         defer { startupDefaults.removePersistentDomain(forName: suite) }
         var created = 0
@@ -904,7 +904,7 @@ private func require(_ value: Bool, _ message: String) throws {
     }
 
     static func weather() async throws {
-        let suite = "KladovkaWeatherRegression-" + UUID().uuidString
+        let suite = TestSettings.suite("KladovkaWeatherRegression-" + UUID().uuidString)
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let stub = ForecastStub()
@@ -979,7 +979,7 @@ private func require(_ value: Bool, _ message: String) throws {
     }
 
     static func shelf(root: URL) throws {
-        let suite = "Kladovka.ShelfRegression." + UUID().uuidString
+        let suite = TestSettings.suite("Kladovka.ShelfRegression." + UUID().uuidString)
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let a = root.appendingPathComponent("drag-a"), b = root.appendingPathComponent("drag-b"), c = root.appendingPathComponent("drag-c")

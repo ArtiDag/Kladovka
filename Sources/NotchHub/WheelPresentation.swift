@@ -5,7 +5,7 @@ import SwiftUI
 /// band inside it. The effect is moderate at the rim of the wheel and fades out
 /// towards its center, so the petal stays part of the wheel.
 struct WheelGlass: View {
-    static let silver = Color(red: 0.84, green: 0.87, blue: 0.92)
+    static let silver = Theme.silver
     let path: Path
 
     var body: some View {
@@ -69,11 +69,11 @@ struct WheelPanelView: View {
                     Text(shortcuts[mode].label).opacity(0.8)
                     Text(mode.title)
                 }
-                .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                .font(.system(size: TextSize.small, weight: selected ? .semibold : .medium))
                 .foregroundStyle(.white.opacity(selected ? 1 : 0.8))
                 .shadow(color: .black.opacity(0.55), radius: 1.5)
-                .padding(.horizontal, 7).frame(height: 16)
-                .background { if selected { Capsule().fill(Color.white.opacity(0.16)) } }
+                .padding(.horizontal, 7).frame(height: 18)
+                .background { if selected { Capsule().fill(Theme.fillStrong) } }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -114,7 +114,7 @@ struct WheelView: View {
         return ZStack {
             path.fill(WheelSurface.petal(opacity, enabled: enabled).opacity(hovered && enabled ? 0.8 : 1))
             if hovered {
-                if enabled { WheelGlass(path: path) } else { path.fill(Color.white.opacity(0.07)) }
+                if enabled { WheelGlass(path: path) } else { path.fill(Theme.fillFaint) }
             }
             label(action, index: index, path: path,
                   color: .white.opacity(!enabled ? 0.45 : hovered ? 1 : 0.95))
@@ -127,11 +127,11 @@ struct WheelView: View {
         let frame = WheelGeometry.labelFrame(index: index, count: actions.count, height: showsSymbol ? 48 : 36, in: bounds, sector: path)
         return VStack(spacing: 4) {
             if showsSymbol {
-                Image(systemName: action.symbol).font(.system(size: 15, weight: .medium))
+                Image(systemName: action.symbol).font(.system(size: TextSize.large, weight: .medium))
                     .symbolRenderingMode(.monochrome)
             }
             Text(action.title)
-                .font(.system(size: showsSymbol ? 11.5 : 15, weight: .semibold))
+                .font(.system(size: showsSymbol ? TextSize.body : TextSize.large, weight: .semibold))
                 .lineLimit(2).multilineTextAlignment(.center)
                 .minimumScaleFactor(0.75)
         }
@@ -148,15 +148,15 @@ struct WheelView: View {
             Circle().fill(WheelSurface.petal(opacity, enabled: true))
             VStack(spacing: 5) {
                 HStack(spacing: 5) {
-                    Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold))
-                    Text(tr("Отмена", "Cancel")).font(.system(size: 11.5, weight: .semibold))
+                    Image(systemName: "xmark").font(.system(size: TextSize.small, weight: .semibold))
+                    Text(tr("Отмена", "Cancel")).font(.system(size: TextSize.body, weight: .semibold))
                 }
                 .foregroundStyle(.white)
-                Text(centerDetail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                Text(centerDetail).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                     .lineLimit(3).multilineTextAlignment(.center)
                 if !model.info.isEmpty {
-                    Text(model.info).font(.system(size: 11, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                    Text(model.info).font(.system(size: TextSize.small, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(Theme.secondary).lineLimit(1)
                 }
             }
             .frame(width: 100)

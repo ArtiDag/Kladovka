@@ -5,4 +5,7 @@
 "NSRemindersFullAccessUsageDescription" = "Kladovka shows a reminder in the notch when it becomes due and marks it completed when you click Done.";
 "NSRemindersUsageDescription" = "Kladovka shows a reminder in the notch when it becomes due and marks it completed when you click Done.";
 "NSMicrophoneUsageDescription" = "Kladovka listens only while you dictate an expression, note, or text to translate. Speech is recognized on this Mac.";
+"NSDesktopFolderUsageDescription" = "Kladovka finds new screenshots here and converts the files you drop on it.";
+"NSDocumentsFolderUsageDescription" = "Kladovka finds new screenshots here and converts the files you drop on it.";
+"NSDownloadsFolderUsageDescription" = "Kladovka shows the progress of downloads and converts the files you drop on it.";
 "CFBundleDisplayName" = "Kladovka";

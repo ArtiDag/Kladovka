@@ -125,19 +125,3 @@ struct Petal: Shape {
         return path
     }
 }
-
-struct AnnularSector: Shape {
-    var start: Angle
-    var end: Angle
-    var inner: CGFloat
-    var outer: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        var path = Path()
-        path.addArc(center: c, radius: outer, startAngle: start, endAngle: end, clockwise: false)
-        path.addArc(center: c, radius: inner, startAngle: end, endAngle: start, clockwise: true)
-        path.closeSubpath()
-        return path
-    }
-}

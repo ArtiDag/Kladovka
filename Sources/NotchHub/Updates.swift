@@ -8,7 +8,7 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     /// Страница постоянная: адрес из ответа сервера не открываем.
     static let page = URL(string: "https://github.com/ArtiDag/Kladovka/releases/latest")!
-    private static let source = URL(string: "https://api.github.com/repos/ArtiDag/Kladovka/releases/latest")!
+    private nonisolated static let source = URL(string: "https://api.github.com/repos/ArtiDag/Kladovka/releases/latest")!
     private enum Key { static let latest = "updateLatest", checked = "updateChecked", announced = "updateAnnounced" }
 
     enum Status: Equatable { case idle, checking, upToDate, failed }

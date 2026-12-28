@@ -22,9 +22,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>67</string>
+	<string>75</string>
 	<key>LSHasLocalizedDisplayName</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
@@ -37,6 +37,12 @@
 	<string>Kladovka shows your next meeting and reminds you 5 minutes before it starts.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Kladovka shows your next meeting and reminds you 5 minutes before it starts.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Kladovka finds new screenshots here and converts the files you drop on it.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Kladovka finds new screenshots here and converts the files you drop on it.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Kladovka shows the progress of downloads and converts the files you drop on it.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

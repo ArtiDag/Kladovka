@@ -29,9 +29,9 @@ struct ImageRotationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            Text(title).font(.system(size: TextSize.regular, weight: .medium)).lineLimit(1).truncationMode(.middle)
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.4))
+                RoundedRectangle(cornerRadius: Radius.medium).fill(.black.opacity(0.4))
                 if let image = thumbnail.value {
                     let preview = rotation.value.flatMap { Converter.rotated(image, by: $0) } ?? image
                     Image(decorative: preview, scale: 1).resizable().scaledToFit().padding(8)
@@ -42,18 +42,17 @@ struct ImageRotationView: View {
                 }
             }
             .frame(height: 217)
-            Picker(tr("Угол поворота", "Rotation angle"), selection: $rotation.value) {
-                ForEach(ImageRotation.allCases, id: \.self) { angle in Text(angle.label).tag(Optional(angle)) }
-            }
-            .pickerStyle(.segmented).labelsHidden().disabled(thumbnail.value == nil)
+            GlassTabs(title: tr("Угол поворота", "Rotation angle"), selection: $rotation.value,
+                      options: ImageRotation.allCases.map { (value: Optional($0), name: $0.label) })
+                .frame(maxWidth: .infinity).disabled(thumbnail.value == nil)
 
             HStack {
                 Spacer()
-                Button(tr("Отмена", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(tr("Отмена", "Cancel"), action: close).buttonStyle(GlassButtonStyle()).keyboardShortcut(.cancelAction)
                 Button(files.count == 1 ? tr("Сохранить копию", "Save a Copy") : tr("Сохранить копии", "Save Copies")) {
                     if let angle = rotation.value { save(angle) }
                 }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .buttonStyle(SilverButtonStyle()).keyboardShortcut(.defaultAction)
                 .disabled(rotation.value == nil || thumbnail.value == nil)
             }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import SwiftUI
 
 // MARK: - Погода
@@ -20,6 +21,8 @@ final class WeatherService: ObservableObject {
     @Published private(set) var searchError: String?
     @Published private(set) var didSearch = false
     @Published private(set) var lastUpdated: Date?
+    /// В каких градусах получен показанный прогноз.
+    @Published private(set) var fahrenheit = false
     var loading: Bool { searching || refreshing }
     /// Варианты поиска города — выбирает пользователь (город, регион, страна).
     @Published private(set) var geoResults: [GeoResult] = []
@@ -37,6 +40,8 @@ final class WeatherService: ObservableObject {
     private var timer: Timer?
     private var retryTask: Task<Void, Never>?
     private var failures = 0
+    private var network: NWPathMonitor?
+    private var online = true
 
     /// После включения Mac сети ещё нет: повторяем через 1, 2, 4, 8 минут, дальше — обычные 15.
     static func retryDelay(afterFailures n: Int) -> TimeInterval? { (1...4).contains(n) ? 60 * pow(2, Double(n - 1)) : nil }
@@ -73,7 +78,33 @@ final class WeatherService: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshIfOn() }
         }
+        let network = NWPathMonitor()
+        network.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                // Сразу после подключения имена серверов ещё не находятся.
+                if online { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                self?.networkChanged(online: online)
+            }
+        }
+        network.start(queue: .global(qos: .utility))
+        self.network = network
         if Prefs.bool(Prefs.weatherEnabled) { start() }
+    }
+
+    /// Градусы как в системе: «Язык и регион» → «Температура», а если там не выбрано — по региону.
+    nonisolated static func usesFahrenheit(unit: String? = UserDefaults.standard.string(forKey: "AppleTemperatureUnit"),
+                                           region: String? = Locale.current.region?.identifier) -> Bool {
+        if let unit { return unit == "Fahrenheit" }
+        return ["US", "BS", "BZ", "KY", "PW", "LR", "FM", "MH"].contains(region ?? "")
+    }
+
+    /// Сеть вернулась: не ждём очередной попытки, если погоды нет или она устарела.
+    func networkChanged(online now: Bool) {
+        defer { online = now }
+        guard now, !online, lastUpdated == nil || forecastIsStale else { return }
+        failures = 0
+        refreshIfOn()
     }
 
     func start() {
@@ -125,8 +156,9 @@ final class WeatherService: ObservableObject {
     }
 
     private func refreshIfOn() {
-        guard Prefs.bool(Prefs.weatherEnabled) else { return }
-        refresh()
+        guard defaults.bool(forKey: Prefs.weatherEnabled) else { return }
+        // Города ещё нет, если при первом запуске не было сети. Чужой поиск в настройках не перебиваем.
+        if savedCityTitle.isEmpty { if !searching, geoResults.isEmpty { start() } } else { refresh() }
     }
 
     /// Поиск города (Open-Meteo Geocoding): показывает варианты — город, регион, страна.
@@ -216,25 +248,28 @@ final class WeatherService: ObservableObject {
             return
         }
         refreshing = true
+        let fahrenheit = Self.usesFahrenheit()
         forecastTask = Task {
             let result = await fetchForecast(lat, lon)
             guard !Task.isCancelled, id == forecastID else { return }
             refreshing = false
             if let r = result {
-                temp = r.0; condition = r.1; precip = r.2; dayLo = r.3; dayHi = r.4; isDay = r.5
+                temp = r.0; condition = r.1; precip = r.2; dayLo = r.3; dayHi = r.4; isDay = r.5; self.fahrenheit = fahrenheit
                 lastUpdated = now()
                 failures = 0
             } else {
                 forecastError = tr("Не удалось обновить погоду. Повтори попытку.", "Weather could not be updated. Try again.")
-                Log.write("Погода: не удалось обновить (\(title))")
                 failures += 1
-                if timer != nil, let delay = Self.retryDelay(afterFailures: failures) {
-                    retryTask = Task { [weak self] in
-                        do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
-                        self?.refreshIfOn()
-                    }
-                }
+                if failures == 1 { Log.write("Погода: не удалось обновить") }
+                if timer != nil, let delay = Self.retryDelay(afterFailures: failures) { retry(after: delay) }
             }
+        }
+    }
+
+    private func retry(after delay: TimeInterval) {
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            self?.refreshIfOn()
         }
     }
 
@@ -245,6 +280,7 @@ final class WeatherService: ObservableObject {
         let u = "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)"
             + "&current=temperature_2m,weather_code,precipitation,is_day"
             + "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
+            + (usesFahrenheit() ? "&temperature_unit=fahrenheit" : "")
         guard let url = URL(string: u),
               let (data, resp) = try? await URLSession.shared.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,

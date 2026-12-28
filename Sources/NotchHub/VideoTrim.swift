@@ -199,17 +199,17 @@ private struct VideoTrimView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text(url.lastPathComponent).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            Text(url.lastPathComponent).font(.system(size: TextSize.regular, weight: .medium)).lineLimit(1).truncationMode(.middle)
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(.black)
+                RoundedRectangle(cornerRadius: Radius.medium).fill(.black)
                 if tool == .trim, range != nil {
-                    TrimVideoSurface(player: player).clipShape(RoundedRectangle(cornerRadius: 10))
+                    TrimVideoSurface(player: player).clipShape(RoundedRectangle(cornerRadius: Radius.medium))
                 } else if let error = preview.frameError, error.requested == preview.frameTime {
                     Text(error.message).font(.callout).multilineTextAlignment(.center).padding(.horizontal, 25)
                 } else if tool == .frame, let frame = preview.selectedFrame {
                     Image(decorative: frame.image, scale: 1).resizable().scaledToFit()
                         .opacity(frame.requested == preview.frameTime ? 1 : 0.55)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.medium))
                 } else if let error = preview.error {
                     Text(error).font(.callout).multilineTextAlignment(.center).padding(.horizontal, 25)
                 } else {
@@ -235,11 +235,11 @@ private struct VideoTrimView: View {
                     frameStepButton(delta: 0.1, symbol: "chevron.right", key: .rightArrow)
                 }
                 Spacer()
-                Button(tr("Отмена", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(tr("Отмена", "Cancel"), action: close).buttonStyle(GlassButtonStyle()).keyboardShortcut(.cancelAction)
                 Button(tool == .trim ? tr("Сохранить копию", "Save a Copy") : tr("Сохранить PNG", "Save PNG")) {
                     if let edit { save(edit) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SilverButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(edit == nil)
             }
@@ -264,7 +264,7 @@ private struct VideoTrimView: View {
                 ZStack(alignment: .leading) {
                     HStack(spacing: 1) {
                         ForEach(preview.frames.indices, id: \.self) { index in
-                            Color.white.opacity(0.1)
+                            Theme.fill
                                 .overlay {
                                     if let image = preview.frames[index] {
                                         GeometryReader { tile in
@@ -275,12 +275,12 @@ private struct VideoTrimView: View {
                                 }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.small))
                     .frame(width: width)
                     if range != nil {
                         Rectangle().fill(.black.opacity(0.62)).frame(width: start)
                         Rectangle().fill(.black.opacity(0.62)).frame(width: width - end).offset(x: end)
-                        RoundedRectangle(cornerRadius: 4).strokeBorder(Color.accentColor, lineWidth: 2)
+                        RoundedRectangle(cornerRadius: Radius.small).strokeBorder(Theme.silver, lineWidth: 2)
                             .frame(width: end - start).offset(x: start)
                         handle(.start, at: start, width: width)
                         handle(.end, at: end, width: width)
@@ -298,7 +298,7 @@ private struct VideoTrimView: View {
                                 @unknown default: break
                                 }
                             }
-                        Capsule().fill(Color.accentColor).frame(width: 3, height: 34)
+                        Capsule().fill(Theme.silver).frame(width: 3, height: 34)
                             .offset(x: width * time / duration - 1.5).allowsHitTesting(false)
                     }
                 }
@@ -311,7 +311,7 @@ private struct VideoTrimView: View {
                 Spacer()
                 Text(timestamp(range?.end ?? duration))
             }
-            .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
+            .font(.system(size: TextSize.small, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
         }
     }
 
@@ -319,8 +319,8 @@ private struct VideoTrimView: View {
         let start = boundary == .start
         let value = start ? range?.start : range?.end
         return ZStack {
-            RoundedRectangle(cornerRadius: 4).fill(Color.accentColor).frame(width: 10)
-            Capsule().fill(.white.opacity(0.9)).frame(width: 2, height: 12)
+            RoundedRectangle(cornerRadius: Radius.small).fill(Theme.silver).frame(width: 10)
+            Capsule().fill(Theme.onSilver).frame(width: 2, height: 12)
         }
         .frame(width: 20, height: 34)
         .contentShape(Rectangle())
@@ -425,7 +425,7 @@ private struct VideoTrimView: View {
                 }
             } onCancel: { generator.cancelAllCGImageGeneration() }
         } catch where !Task.isCancelled {
-            preview.error = error.localizedDescription
+            preview.error = ConvertError.readable(error).message.capitalizedFirst
         } catch {}
     }
 

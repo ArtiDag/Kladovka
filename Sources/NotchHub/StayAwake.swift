@@ -64,8 +64,8 @@ struct HeaderStayAwake: View {
         }
         .buttonStyle(PressStyle())
         .help(service.error ?? (service.isActive
-            ? tr("Экран не гаснет · нажмите, чтобы выключить режим", "Display stays awake · click to turn off")
-            : tr("Не выключать экран — caffeinate -d", "Keep display awake — caffeinate -d")))
+            ? tr("Не выключать экран: включено · нажми, чтобы выключить", "Keep display awake is on · click to turn off")
+            : tr("Не выключать экран", "Keep display awake")))
         .accessibilityLabel(tr("Не выключать экран", "Keep display awake"))
         .accessibilityValue(service.isActive ? tr("Включено", "On") : tr("Выключено", "Off"))
     }

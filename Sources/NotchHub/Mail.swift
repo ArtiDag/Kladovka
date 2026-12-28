@@ -39,7 +39,7 @@ struct MailAccount: Codable, Identifiable, Equatable {
         case .gmail: return Color(red: 0.92, green: 0.26, blue: 0.21)
         case .yandex: return Color(red: 1.0, green: 0.80, blue: 0.0)
         case .mailru: return Color(red: 0.0, green: 0.47, blue: 1.0)
-        case .custom: return Theme.bar
+        case .custom: return Theme.silver
         }
     }
 
@@ -409,11 +409,12 @@ enum AppleMail {
     }
 
     enum Failure: Error, Sendable {
-        case denied
+        case denied, closed
         case failed(String)
 
         var text: String {
             switch self {
+            case .closed: return tr("«Почта» закрыта. Новые письма появятся, когда она откроется.", "Mail is closed. New emails will appear once it is open.")
             case .denied: return tr("нет разрешения управлять «Почтой» — включи Кладовку в Настройках → Конфиденциальность → Автоматизация",
                                     "no permission to control Mail — allow Kladovka in Settings → Privacy → Automation")
             case .failed(let s): return s
@@ -581,6 +582,9 @@ final class MailService: ObservableObject {
         var password: (String) -> String? = { MailKeychain.password($0) }
         var savePassword: (String, String) -> Bool = { MailKeychain.save($0, $1) }
         var removePassword: (String) -> Void = { MailKeychain.remove($0) }
+        var appleRunning: () -> Bool = { AppleMail.isRunning }
+        var launchApple: () -> Void = { AppleMail.launchHidden() }
+        var appleInboxes: () async -> Result<[AppleMail.Inbox], AppleMail.Failure> = { await Shell.background { AppleMail.inboxes() } }
     }
 
     struct Status: Equatable {
@@ -603,16 +607,40 @@ final class MailService: ObservableObject {
     private var timer: Timer?
     private var checking = false
     private var accountRevision = 0
+    /// Сами открываем «Почту» не больше раза за сеанс: закрыл её человек — значит, так и надо.
+    private var mayLaunchApple = true
     private let defaults: UserDefaults
     private let operations: Operations
 
     var totalUnread: Int { status.values.compactMap(\.unread).reduce(0, +) }
+    /// nil — хотя бы один ящик не проверяли после этого письма: число могло устареть.
+    func unread(since date: Date?) -> Int? {
+        let counts = allAccounts.map { account in status[account.id].flatMap { $0.error == nil && ($0.checked ?? .distantPast) >= date ?? .distantPast ? $0.unread : nil } }
+        return counts.isEmpty || counts.contains(nil) ? nil : counts.compactMap { $0 }.reduce(0, +)
+    }
+    var mainAccount: MailAccount? { allAccounts.first { (status[$0.id]?.unread ?? 0) > 0 } ?? allAccounts.first }
+
+    /// Открыта ли «Почта» macOS. Меняется сразу, а не на следующей проверке.
+    @Published private(set) var appleIsRunning = false
+    private var appObservers: [NSObjectProtocol] = []
 
     init(defaults: UserDefaults = .standard, automaticallyStart: Bool = true, operations: Operations? = nil) {
         self.defaults = defaults
         self.operations = operations ?? Operations()
         accounts = Self.loadAccounts(defaults: defaults)
+        appleIsRunning = self.operations.appleRunning()
         guard automaticallyStart else { return }
+        for (name, opened) in [(NSWorkspace.didLaunchApplicationNotification, true), (NSWorkspace.didTerminateApplicationNotification, false)] {
+            appObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == AppleMail.bundleID else { return }
+                Task { @MainActor in
+                    self?.appleIsRunning = opened
+                    guard opened else { return }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)   // «Почта» ещё загружает ящики
+                    await self?.checkAll()
+                }
+            })
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.checkAll() }
         }
@@ -666,6 +694,12 @@ final class MailService: ObservableObject {
 
     // MARK: Проверка
 
+    /// Кнопка «Проверить»: человек ждёт письма сейчас, поэтому «Почту» можно открыть ещё раз.
+    func checkNow() async {
+        mayLaunchApple = true
+        await checkAll()
+    }
+
     func checkAll() async {
         guard defaults.bool(forKey: Prefs.mailEnabled), !checking else { return }
         checking = true
@@ -688,7 +722,8 @@ final class MailService: ObservableObject {
                 if !u.messages.isEmpty { fresh.append((a, u.messages.sorted { $0.uid > $1.uid })) }
             } catch {
                 guard isCurrentCheck(revision) else { return }
-                Log.write("Почта \(a.email): \(error.localizedDescription)")
+                // Адрес в журнал не пишем: его присылают разработчику целиком. И одну ошибку — один раз.
+                if status[a.id]?.error != error.localizedDescription { Log.write("Почта \(a.host): \(error.localizedDescription)") }
                 status[a.id] = Status(unread: status[a.id]?.unread, error: error.localizedDescription, checked: Date())
             }
         }
@@ -709,17 +744,21 @@ final class MailService: ObservableObject {
             appleError = nil
             return []
         }
-        guard AppleMail.isRunning else {
-            appleError = .failed(tr("«Почта» закрыта", "Mail isn't running"))
-            if defaults.bool(forKey: Prefs.mailLaunchApple) { AppleMail.launchHidden() }   // письма будут на следующей проверке
+        let launch = mayLaunchApple && defaults.bool(forKey: Prefs.mailLaunchApple)
+        mayLaunchApple = false
+        let running = operations.appleRunning()
+        if appleIsRunning != running { appleIsRunning = running }
+        guard running else {
+            appleError = .closed
+            if launch { operations.launchApple() }   // письма будут на следующей проверке
             return []
         }
-        let result = await Shell.background({ AppleMail.inboxes() })
+        let result = await operations.appleInboxes()
         guard defaults.bool(forKey: Prefs.mailEnabled), defaults.bool(forKey: Prefs.mailFromApple) else { return [] }
         switch result {
         case .failure(let f):
+            if case .failed(let s) = f, appleError?.text != s { Log.write("Почта macOS: \(s)") }
             appleError = f
-            if case .failed(let s) = f { Log.write("Почта macOS: \(s)") }
             return []
         case .success(let boxes):
             appleError = nil

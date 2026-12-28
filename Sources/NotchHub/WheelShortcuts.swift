@@ -80,7 +80,7 @@ extension ConvertMode {
     var title: String {
         switch self {
         case .formats: return tr("Форматы", "Formats")
-        case .tools: return tr("Инструменты", "Tools")
+        case .tools: return tr("Обработка", "Edit")
         case .actions: return tr("Действия", "Actions")
         }
     }

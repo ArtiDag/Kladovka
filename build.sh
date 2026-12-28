@@ -71,7 +71,9 @@ else
   codesign --force --sign - "$QPDF_DIR/lib/libqpdf.30.dylib"
   codesign --force --sign - "$QPDF_DIR/bin/qpdf"
   codesign --force --sign - "$APP/Contents/Frameworks/libMediaRemoteBridge.dylib"
-  codesign --force --sign - "$APP"
+  # Защищённый режим нужен и без сертификата: иначе чужая программа может подсунуть Кладовке свой код
+  # и получить выданные ей доступы — к календарю, «Почте», диску.
+  codesign --force --sign - --options runtime --entitlements Resources/Kladovka.entitlements "$APP"
 fi
 codesign --verify --deep --strict "$APP"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
@@ -108,7 +110,11 @@ if [[ "${1:-}" == "--pkg" ]]; then
   plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/components.plist"
   # Иначе Installer молча пропускает приложение, если уже стоит версия с большим номером.
   plutil -replace 0.BundleIsVersionChecked -bool NO "$WORK/components.plist"
-  COPYFILE_DISABLE=1 pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" \
+  # Скрипт после установки: закрыть старую версию и открыть новую.
+  mkdir "$WORK/scripts"
+  cat Resources/Installer/postinstall > "$WORK/scripts/postinstall"
+  chmod 755 "$WORK/scripts/postinstall"
+  COPYFILE_DISABLE=1 pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --scripts "$WORK/scripts" \
     --identifier app.notchhub.NotchHub.pkg --version "$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" \
     --install-location / "$WORK/NotchHub-component.pkg" >/dev/null
   productbuild --package "$WORK/NotchHub-component.pkg" "$WORK/raw.pkg" >/dev/null
@@ -118,6 +124,7 @@ if [[ "${1:-}" == "--pkg" ]]; then
   # и полным списком файлов (права + контрольные суммы), затем сворачиваем пакет обратно.
   pkgutil --expand "$WORK/raw.pkg" "$WORK/exp"
   C="$WORK/exp/NotchHub-component.pkg"
+  find "$C/Scripts" -name "._*" -delete
   (cd "$ROOT" && find . | cpio -o --format odc -R 0:80 2>/dev/null | gzip -9 -n) > "$C/Payload"
   (cd "$ROOT" && find . | sort | while IFS= read -r p; do
      m=$(stat -f "%p" "$p")
@@ -129,6 +136,10 @@ if [[ "${1:-}" == "--pkg" ]]; then
   sed -i '' -E "s/numberOfFiles=\"[0-9]+\"/numberOfFiles=\"$N\"/; s/installKBytes=\"[0-9]+\"/installKBytes=\"$KB\"/" "$C/PackageInfo"
 
   mkdir -p dist
+  if [[ -e "$PKG_PATH" && "${KLADOVKA_REPLACE_PKG:-}" != 1 ]]; then
+    echo "Установщик $PKG_PATH уже есть. Подними версию в Resources/Info.plist или убери старый файл." >&2
+    exit 1
+  fi
   rm -f "$PKG_PATH"
   pkgutil --flatten "$WORK/exp" "$PKG_PATH"
   if [[ -n "${KLADOVKA_INSTALLER_IDENTITY:-}" ]]; then

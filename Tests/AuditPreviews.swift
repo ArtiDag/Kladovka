@@ -81,13 +81,11 @@ private func flatSettingsFixture(_ section: SettingsSection, addingMail: Binding
                        MailSettingsAccount(email: "very.long.account.name@company.example.com",
                                            detail: tr("Не удалось подключиться к серверу", "The server could not be reached"),
                                            tint: .purple, hasError: true, removable: true)],
-            issues: [MailSettingsIssue(id: "fixture", message: tr("Нет доступа к уведомлениям macOS", "No access to macOS notifications"),
-                                       actionTitle: tr("Настроить…", "Configure…"))],
-            entry: entry, add: { addingMail.wrappedValue.toggle() }) {
+            issues: [MailSettingsIssue(id: "fixture", message: tr("Включи Кладовку в списке «Полный доступ к диску»", "Turn on Kladovka in the Full Disk Access list"),
+                                       actionTitle: tr("Открыть список…", "Open the list…"))],
+            entry: entry, pause: tr("Пауза до завтра, 9:00", "Paused until tomorrow, 9:00 AM"), add: { addingMail.wrappedValue.toggle() }) {
                 MailConnectionSettingsContent(fromApple: .constant(true), launchApple: .constant(false),
-                    fromCache: .constant(true),
-                    cacheStatusText: tr("Данные macOS недоступны: проверь разрешения", "macOS data unavailable: check permissions"),
-                    cacheStatusColor: .orange)
+                    fromCache: .constant(true))
             })
     case .widgets:
         var weather = WidgetsSettingsSnapshot()
@@ -291,6 +289,7 @@ private func weatherPreviewFixtures(date: Date) -> [(String, WeatherStripSnapsho
 @main struct AuditPreviews {
     @MainActor static func main() async throws {
         Lang.modeForTests = "ru"
+        UserDefaults.standard.register(defaults: [Prefs.hotkeyName: "⌃⇧K", Prefs.quickHotkeyName: "⌃⇧N", Prefs.toolsHotkeyName: "⌃⇧C"])
         if Bundle.main.bundleIdentifier == "app.notchhub.SettingsCheck" {
             let app = NSApplication.shared
             app.setActivationPolicy(.regular)
@@ -746,7 +745,7 @@ private func weatherPreviewFixtures(date: Date) -> [(String, WeatherStripSnapsho
                        size: CGSize(width: 660, height: 284), name: "calendar-december-\(language)")
         }
         Lang.modeForTests = "ru"
-        let suite = "Kladovka.LayoutPreview." + UUID().uuidString
+        let suite = TestSettings.suite("Kladovka.LayoutPreview." + UUID().uuidString)
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("Хельсинки", forKey: Prefs.weatherTitle)
@@ -794,14 +793,29 @@ private func weatherPreviewFixtures(date: Date) -> [(String, WeatherStripSnapsho
         }.frame(width: glassSize.width, height: glassSize.height, alignment: .top)
             .clipShape(NotchShape(topRadius: 12, bottomRadius: 30)),
             size: glassSize, name: "home-glass-busy-background")
-        let emptyHome = HomePanelContent(showsWeather: false, showsMeeting: false,
-                                         music: MusicCardContent(snapshot: LockScreenSnapshot(title: "Ничего не играет",
-                                                                                             subtitle: "Включи музыку в любом плеере"), hasTrack: false),
-                                         weather: EmptyView(), meeting: EmptyView())
-        try await renderNative(panelBody(emptyHome),
-                         size: CGSize(width: PanelLayout.mediaWidth,
-                                      height: PanelLayout.homeContentHeight(weather: false, meeting: false)),
-                         name: "home-empty")
+        let keys: [HotkeyCommand: String] = [.expand: "⌃⇧K", .notes: "⌃⇧N", .tools: "⌃⇧C"]
+        let reminder = Note(text: "Позвонить в сервис насчёт гарантии на холодильник и записать номер заявки", created: Date(), remindAt: Date().addingTimeInterval(5400))
+        for (name, notes) in [("home-empty", []), ("home-empty-with-reminder", [reminder])] as [(String, [Note])] {
+            let next = HomeStart.reminder(notes)
+            let content = VStack(spacing: PanelLayout.rowSpacing) {
+                MusicCardContent(snapshot: LockScreenSnapshot(title: tr("Ничего не играет", "Nothing playing"), subtitle: "Music"), hasTrack: false, playerIcon: NSWorkspace.shared.icon(forFile: "/System/Applications/Music.app"), playerName: "Music")
+                if let next { HomeReminderRow(reminder: next) }
+            }
+            let music = PanelLayout.startHeight(reminder: next != nil)
+            try await renderNative(panelBody(HomePanelContent(showsWeather: false, showsMeeting: false, musicHeight: music, music: content, weather: EmptyView(), meeting: EmptyView())),
+                                   size: CGSize(width: PanelLayout.mediaWidth, height: PanelLayout.homeContentHeight(weather: false, meeting: false, music: music)), name: name)
+        }
+        for language in ["ru", "en"] {
+            Lang.modeForTests = language
+            for (name, page, opened, on, blocked) in [("start", 0, false, [], []), ("start-opened", 0, true, [], []), ("features", 1, true, [], []),
+                                                      ("features-denied", 1, true, [.calendar, .downloads, .weather], [.downloads]), ("files", 2, true, [], [])]
+                as [(String, Int, Bool, Set<WelcomeFeature>, Set<WelcomeFeature>)] {
+                try await renderNative(WelcomeContent(page: .constant(page), opened: opened, keys: keys, on: on, blocked: blocked, wheel: WelcomeState.sampleWheel()),
+                                       size: WelcomeContent.size, name: "welcome-\(name)-\(language)")
+            }
+            try await renderNative(WheelHintView(keys: "⇧").padding(12).background(Color(white: 0.6)), size: CGSize(width: 330, height: 56), name: "wheel-hint-\(language)")
+        }
+        Lang.modeForTests = "ru"
         var missingArtwork = music
         missingArtwork.artwork = nil
         try await renderNative(panelBody(HomePanelContent(showsWeather: false, showsMeeting: false,

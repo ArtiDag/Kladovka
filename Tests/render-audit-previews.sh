@@ -8,7 +8,7 @@ sources=()
 for source in Sources/NotchHub/*.swift; do
   [[ "$source" == "Sources/NotchHub/App.swift" ]] || sources+=("$source")
 done
-if ! swiftc -module-cache-path "$PWD/.build/module-cache/preview" -parse-as-library "${sources[@]}" Tests/AuditPreviews.swift \
+if ! swiftc -module-cache-path "$PWD/.build/module-cache/preview" -parse-as-library "${sources[@]}" Tests/TestSettings.swift Tests/AuditPreviews.swift \
   -o "$work/preview" 2>"$work/compiler.log"; then
   cat "$work/compiler.log"
   exit 1

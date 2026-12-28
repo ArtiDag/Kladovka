@@ -46,6 +46,24 @@ struct Peek: Identifiable, Equatable {
     var extra: [PeekButton] = []      // дополнительные кнопки слева от основной
     var alertID: String?              // карточка ждёт ответа
     var open: (@MainActor () -> Void)?   // нажатие на саму карточку, если оно не равно основной кнопке
+    var letters = 0                   // сколько писем на карточке
+    var waits = false                 // дождётся сворачивания панели и входа в систему, а не пропадёт
+
+    /// Ширина, в которой видно весь текст и все кнопки: отступы и шрифты те же, что в PeekView.
+    var naturalWidth: CGFloat {
+        func width(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width.rounded(.up)
+        }
+        var parts = [image == nil ? 34 : 38,
+                     max(width(title, TextSize.regular, .semibold), width(subtitle, TextSize.small, .regular)) + 2,
+                     12]   // воздух между текстом и кнопками
+        parts += extra.map { width($0.title, TextSize.small, .semibold) + 22 }
+        if let actionTitle { parts.append(width(actionTitle, TextSize.body, .medium) + 24) }
+        else if style == .screenshot || percent != nil { parts.append(28) }
+        else if style == .track { parts.append(18) }
+        if action != nil || style == .screenshot { parts.append(18) }
+        return parts.reduce(0, +) + CGFloat(parts.count - 1) * 12 + 32
+    }
 
     static func == (a: Peek, b: Peek) -> Bool {
         a.id == b.id && a.subtitle == b.subtitle && a.percent == b.percent
@@ -66,7 +84,16 @@ struct DeferredPeekQueue {
     }
     /// Панель раскрыта: эти события нельзя терять — покажем их, когда она свернётся.
     static func waitsForCollapse(_ style: Peek.Style) -> Bool { [.timer, .meeting, .warning, .update].contains(style) }
-    mutating func next() -> Peek? { items.isEmpty ? nil : items.removeFirst() }
+    /// Поверх полного экрана показываем только то, что нельзя пропустить.
+    static func isUrgent(_ style: Peek.Style) -> Bool { [.timer, .meeting].contains(style) }
+    mutating func next(urgentOnly: Bool = false) -> Peek? {
+        items.firstIndex { !urgentOnly || Self.isUrgent($0.style) }.map { items.remove(at: $0) }
+    }
+    /// Письма уходят на паузу: убираем их карточки и отдаём, сколько в них было писем.
+    mutating func removeLetters() -> Int {
+        defer { items.removeAll { $0.style == .mail } }
+        return items.filter { $0.style == .mail }.reduce(0) { $0 + $1.letters }
+    }
     mutating func updateHeadphones(_ battery: HeadphonesBattery) {
         for index in items.indices where items[index].style == .headphones && items[index].title == battery.name {
             items[index].battery = battery
@@ -126,12 +153,15 @@ final class AppModel: ObservableObject {
     let media = MediaService()
     let calendar = CalendarService()
     let recording = SystemRecordingMonitor()
-    let timer = FocusTimer()
+    let timer: FocusTimer
     let stayAwake = StayAwakeService()
     let shelf: ShelfStore
     let quick: QuickInputModel
     /// Высота вкладки «Быстрый ввод»: растёт и уменьшается вместе с содержимым.
     var quickHeight: CGFloat { quick.contentHeight }
+    var homeMusicHeight: CGFloat {
+        media.showsCard ? PanelLayout.musicHeight : PanelLayout.startHeight(reminder: HomeStart.reminder(quick.notes.notes) != nil)
+    }
     private var lastQuickHeight: CGFloat = 0
     /// Экран заблокирован: напоминание придержим до входа.
     let alerts: AlertCenter
@@ -143,6 +173,7 @@ final class AppModel: ObservableObject {
     let downloads = DownloadsMonitor()
     let mail = MailService()
     let mailCache = MailNotificationCache()
+    let mailPause: MailPause
     let weather = WeatherService()
     private let headphones = HeadphonesMonitor()
     let reminders = RemindersService()
@@ -176,10 +207,12 @@ final class AppModel: ObservableObject {
         let input = quick ?? QuickInputModel()
         self.quick = input
         alerts = AlertCenter(notes: input.notes, defaults: alertDefaults)
+        timer = FocusTimer(defaults: alertDefaults)
+        mailPause = MailPause(defaults: alertDefaults)
         // Состояние «ушек» зависит от сервисов — пересчитываем размеры при их изменениях.
         let pubs: [ObservableObjectPublisher] = [media.objectWillChange,
                                                  timer.objectWillChange, stayAwake.objectWillChange, downloads.objectWillChange, calendar.objectWillChange, recording.objectWillChange,
-                                                 self.shelf.objectWillChange, mail.objectWillChange, weather.objectWillChange, alerts.objectWillChange]
+                                                 self.shelf.objectWillChange, mail.objectWillChange, mailPause.objectWillChange, weather.objectWillChange, alerts.objectWillChange]
         for p in pubs {
             p.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         }
@@ -226,14 +259,17 @@ final class AppModel: ObservableObject {
                 return CGSize(width: max(g.notchWidth + 2 * radii(for: .peek).top, 360),
                               height: g.notchHeight + peekContentHeight)
             }
+            // По содержимому: короткая карточка не растягивается, длинный текст обрезается на прежней ширине.
             // Карточке с несколькими кнопками нужно больше места для текста.
-            let extra: CGFloat = CGFloat(min(peek?.extra.count ?? 0, 3)) * 60
-            return CGSize(width: g.notchWidth + 2 * Self.earWidth + 2 * radii(for: .peek).top + 110 + extra,
+            let extra: CGFloat = CGFloat(min(peek?.extra.count ?? 0, 3)) * 60, ears = 2 * radii(for: .peek).top
+            // У письма «Пауза на час» длиннее прочих кнопок: места для темы остаётся столько же, сколько было без неё.
+            let widest = g.notchWidth + 2 * Self.earWidth + ears + 110 + (peek?.style == .mail ? extra * 1.8 : extra)
+            return CGSize(width: min(max((peek?.naturalWidth ?? 0) + ears, g.notchWidth + ears + 100), widest),
                           height: g.notchHeight + peekContentHeight)
         case .expanded:
             let composing = shelfReveal == nil && (!composeFiles.isEmpty || isChoosingPDFCompression)
             let content = PanelLayout.contentHeight(tab: tab, weather: Prefs.bool(Prefs.weatherEnabled),
-                                                    meeting: calendar.next != nil, composing: composing, quick: quickHeight)
+                                                    meeting: calendar.next != nil, composing: composing, quick: quickHeight, music: homeMusicHeight)
             return CGSize(width: PanelLayout.expandedWidth(tab: tab, notchWidth: g.notchWidth,
                                                          composing: composing), height: g.notchHeight + content)
         }
@@ -262,7 +298,7 @@ final class AppModel: ObservableObject {
     func announceUpdate(_ version: String, open: @escaping @MainActor () -> Void) -> Bool {
         guard !captureOverlaysHidden else { return false }
         present(Peek(style: .update, title: tr("Вышла Кладовка \(version)", "Kladovka \(version) is out"), subtitle: tr("Откроется страница загрузки", "Opens the download page"),
-                     icon: "arrow.down.circle.fill", tint: Theme.bar, actionTitle: tr("Скачать", "Download"), action: open, duration: 12))
+                     icon: "arrow.down.circle.fill", tint: Theme.silver, actionTitle: tr("Скачать", "Download"), action: open, duration: 12))
         return true
     }
 
@@ -303,19 +339,9 @@ final class AppModel: ObservableObject {
         calendar.onSoon = { [weak self] in self?.alerts.arrived(.meeting($0)) }
         calendar.onReload = { [weak self] in self?.alerts.keep(.meeting, ids: Set($0.map { PendingAlert.meeting($0).id })) }
 
-        timer.onFinish = { [weak self] total in
-            guard let self else { return }
-            // Помодоро: 25 минут работы → 5 минут перерыва, дальше — как обычно.
-            if Prefs.bool(Prefs.pomodoro), Int(total / 60) == FocusTimer.pomodoroWork {
-                self.timer.start(minutes: FocusTimer.pomodoroBreak)
-                self.present(Peek(style: .timer, title: tr("Перерыв 5 мин", "5-minute break"),
-                                  subtitle: tr("Помодоро: работа закончена", "Pomodoro: work is done"),
-                                  icon: "cup.and.saucer.fill", tint: Theme.green, duration: 8, sound: "Glass"))
-                return
-            }
-            self.present(Peek(style: .timer, title: tr("Время вышло", "Time's up"), subtitle: tr("Таймер на \(Int(total / 60)) мин", "\(Int(total / 60))-minute timer"),
-                              icon: "timer", tint: Theme.orange, duration: 10, sound: "Glass"))
-        }
+        timer.onStart = { [weak self] in self?.alerts.answer(PendingAlert.timerID) }
+        timer.onFinish = { [weak self] in self?.timerFinished($0) }
+        timer.restore()
 
         headphones.onConnect = { [weak self] b in self?.headphonesConnected(b) }
         headphones.onBatteryUpdate = { [weak self] battery in
@@ -345,6 +371,7 @@ final class AppModel: ObservableObject {
 
         mail.onNewMail = { [weak self] batch in self?.newMail(batch) }
         mailCache.onMail = { [weak self] items in self?.mailNotices(items) }
+        mailPause.onEnd = { [weak self] missed, newest, byHand in self?.mailPauseEnded(missed, newest, byHand: byHand) }
 
         // Завершение загрузки кратко показывается галочкой в боковом кружке.
     }
@@ -353,18 +380,25 @@ final class AppModel: ObservableObject {
     var copyScreenshot: @MainActor (URL) -> Void = { url in
         let board = NSPasteboard.general, before = board.changeCount
         Task {
-            guard let item = await Shell.background({ AppModel.imageItem(url) }), board.changeCount == before else { return }   // успели скопировать другое
+            guard let image = await Shell.background({ AppModel.imageData(url) }), board.changeCount == before else { return }   // успели скопировать другое
             board.clearContents()
-            board.writeObjects([item])
+            board.writeObjects([image.item])
         }
     }
-    nonisolated static func imageItem(_ url: URL) -> NSPasteboardItem? {
-        guard let data = try? Data(contentsOf: url), let image = NSBitmapImageRep(data: data) else { return nil }
-        let item = NSPasteboardItem()
-        guard let png = url.pathExtension.lowercased() == "png" ? data : image.representation(using: .png, properties: [:]) else { return nil }
-        item.setData(png, forType: .png)
-        if let tiff = image.tiffRepresentation(using: .lzw, factor: 0) { item.setData(tiff, forType: .tiff) }   // для старых программ
-        return item
+    struct ImageData: Sendable {
+        let png: Data
+        let tiff: Data?   // для старых программ
+        var item: NSPasteboardItem {
+            let item = NSPasteboardItem()
+            item.setData(png, forType: .png)
+            if let tiff { item.setData(tiff, forType: .tiff) }
+            return item
+        }
+    }
+    nonisolated static func imageData(_ url: URL) -> ImageData? {
+        guard let data = try? Data(contentsOf: url), let image = NSBitmapImageRep(data: data),
+              let png = url.pathExtension.lowercased() == "png" ? data : image.representation(using: .png, properties: [:]) else { return nil }
+        return ImageData(png: png, tiff: image.tiffRepresentation(using: .lzw, factor: 0))
     }
 
     func screenshotSaved(_ url: URL) {
@@ -382,7 +416,7 @@ final class AppModel: ObservableObject {
         guard Prefs.bool(Prefs.screenshotsOnShelf), !captureOverlaysHidden, !isExpanded else { return }
         present(Peek(style: .screenshot, title: tr("Снимок сделан", "Screenshot taken"),
                      subtitle: Prefs.bool(Prefs.screenshotsCopied) ? tr("Скопирую, когда исчезнет миниатюра", "Copies once the thumbnail disappears") : tr("Сохраняю на полку…", "Saving to shelf…"),
-                     icon: "viewfinder", tint: Theme.bar, duration: 10))
+                     icon: "viewfinder", tint: Theme.silver, duration: 10))
     }
 
     private func announceScreenshot(_ url: URL) {
@@ -394,7 +428,7 @@ final class AppModel: ObservableObject {
             return
         }
         var notice = Peek(style: .screenshot, title: tr("Снимок на полке", "Screenshot on shelf"),
-                          subtitle: Prefs.bool(Prefs.screenshotsCopied) ? tr("Скопирован, можно вставить", "Copied, ready to paste") : url.lastPathComponent, icon: "viewfinder", tint: Theme.bar,
+                          subtitle: Prefs.bool(Prefs.screenshotsCopied) ? tr("Скопирован, можно вставить", "Copied, ready to paste") : url.lastPathComponent, icon: "viewfinder", tint: Theme.silver,
                           actionTitle: tr("Показать", "Show"), action: { [weak self] in self?.revealScreenshot(url) }, duration: 4)
         if let peek, peek.style == .screenshot, peek.action == nil { notice.id = peek.id }
         present(notice)
@@ -418,16 +452,40 @@ final class AppModel: ObservableObject {
         quick.focus()
     }
 
+    /// Помодоро: перерыв начинается сам, а следующий круг — по кнопке: человек мог отойти.
+    private func timerFinished(_ done: FocusTimer.Finished) {
+        guard done.phase == .work, Date().timeIntervalSince(done.date) < 60 else { return alerts.arrived(.timer(done)) }
+        let rest = timer.breakMinutes
+        timer.start(minutes: rest, phase: .rest)
+        present(Peek(style: .timer, title: tr("Перерыв \(rest) мин", "\(rest)-minute break"),
+                     subtitle: rest > 5 ? tr("Четыре круга позади, отдохни подольше", "Four rounds done, take a longer rest") : tr("Помодоро: работа закончена", "Pomodoro: work is done"),
+                     icon: "cup.and.saucer.fill", tint: Theme.green, duration: 8, sound: "Glass"))
+    }
+
     /// Карточка собирается заново при каждом показе: «через 5 мин» не должно устаревать.
     func card(for alert: PendingAlert) -> Peek {
         let id = alert.id, others = alerts.pending.count - 1
-        var card = Peek(style: alert.source == .meeting ? .meeting : .warning, title: alert.title,
+        var card = Peek(style: alert.source == .meeting ? .meeting : alert.source == .timer ? .timer : .warning, title: alert.title,
                         subtitle: alert.subtitle(at: Date()) + (others > 0 ? tr(" · ещё \(others)", " · \(others) more") : ""),
                         icon: alert.icon, tint: alert.tint, duration: 20)
         card.alertID = id
         if let link = alert.link {
             card.actionTitle = tr("Подключиться", "Join")
             card.action = { [weak self] in self?.alerts.answer(id); NSWorkspace.shared.open(link) }
+            return card
+        }
+        if alert.source == .timer {
+            let nextRound = alert.afterBreak == true
+            card.actionTitle = nextRound ? tr("Начать 25 мин", "Start 25 min") : tr("Готово", "Done")
+            card.action = { [weak self] in
+                self?.alerts.answer(id)
+                if nextRound { self?.timer.start(minutes: FocusTimer.pomodoroWork, phase: .work) }
+            }
+            card.extra = [PeekButton(title: nextRound ? tr("Хватит", "That's all") : tr("Ещё 5 мин", "5 more min")) { [weak self] in
+                self?.alerts.answer(id)
+                if !nextRound { self?.timer.start(minutes: 5) }
+            }]
+            card.open = { [weak self] in self?.onToggleRequest?(true) }
             return card
         }
         card.actionTitle = alert.source == .meeting ? tr("Понятно", "OK") : tr("Готово", "Done")
@@ -462,7 +520,7 @@ final class AppModel: ObservableObject {
             present(Peek(style: .download,
                          title: tr("Загрузки: \(downloads.items.count)", "Downloads: \(downloads.items.count)"),
                          subtitle: downloads.items.map(\.name).joined(separator: " · "), icon: "arrow.down.circle.fill",
-                         tint: Theme.bar, percent: downloads.fraction.map { $0 * 100 }, duration: 5))
+                         tint: Theme.silver, percent: downloads.fraction.map { $0 * 100 }, duration: 5))
         }
     }
 
@@ -484,39 +542,75 @@ final class AppModel: ObservableObject {
                      duration: 5.5, battery: b))
     }
 
-    /// Новые письма: одно — отправитель и тема; несколько — сколько всего и самое свежее.
+    /// Новые письма из ящиков.
     func newMail(_ batch: [(MailAccount, [MailMessage])]) {
         guard let (account, msgs) = batch.first, let top = msgs.first else { return }
         let total = batch.reduce(0) { $0 + $1.1.count }
-        let boxes = batch.map(\.0.name).joined(separator: ", ")
-        let title: String
-        let subtitle: String
-        if total == 1 {
-            title = top.from
-            subtitle = top.subject
-        } else {
-            title = tr("\(total) \(Self.lettersRu(total))", total == 1 ? "1 new email" : "\(total) new emails") + " · " + boxes
-            subtitle = "\(top.from): \(top.subject)"
-        }
-        present(Peek(style: .mail, title: title, subtitle: subtitle, icon: "envelope.fill", tint: account.tint,
-                     actionTitle: mail.canOpen(account) ? tr("Открыть", "Open") : nil,
-                     action: { [weak self] in
-                         if total == 1, let link = top.link { NSWorkspace.shared.open(link) } else { self?.mail.open(account) }
-                     },
-                     duration: 7, sound: "Tink"))
+        showMail(MailNote(count: total, from: top.from, subject: top.subject, boxes: batch.map(\.0.name).joined(separator: ", "),
+                          tint: account.tint, canOpen: mail.canOpen(account)) { [weak self] in
+            if total == 1, let link = top.link { NSWorkspace.shared.open(link) } else { self?.mail.open(account) }
+        })
     }
-
 
     /// Письма из кэша уведомлений macOS: отправитель и тема, по клику — «Почта».
     func mailNotices(_ items: [NotificationCache.Entry]) {
         guard let newest = items.last else { return }
-        let total = items.count
-        let title = total == 1 ? newest.title : tr("\(total) \(Self.lettersRu(total))", "\(total) new emails") + " · " + tr("Почта", "Mail")
-        let subtitle = total == 1 ? (newest.subtitle.isEmpty ? newest.body : newest.subtitle) : "\(newest.title): \(newest.subtitle)"
-        present(Peek(style: .mail, title: title, subtitle: subtitle, icon: "envelope.fill", tint: Theme.bar,
-                     actionTitle: tr("Открыть", "Open"), action: { AppleMail.openApp() },
-                     duration: 7, sound: "Tink"))
+        showMail(MailNote(count: items.count, from: newest.title, subject: newest.subtitle.isEmpty ? newest.body : newest.subtitle,
+                          boxes: tr("Почта", "Mail"), tint: Theme.silver) { AppleMail.openApp() })
     }
+
+    private func showMail(_ note: MailNote) {
+        guard mailPause.until == nil else {
+            mailPause.collect(note)
+            mailPause.check()   // срок мог только что выйти: письмо попадёт в сводку, а не перебьёт её
+            return
+        }
+        var card = mailCard(note)
+        card.extra = [PeekButton(title: tr("Пауза на час", "Pause 1 hour")) { [weak self] in self?.pauseMail(until: Date().addingTimeInterval(3600)) }]
+        present(card)
+    }
+
+    /// Одно письмо — отправитель и тема; несколько — сколько всего и самое свежее.
+    private func mailCard(_ note: MailNote) -> Peek {
+        let one = note.count == 1
+        return Peek(style: .mail, title: one ? note.from : Self.lettersTitle(note.count) + (note.boxes.isEmpty ? "" : " · " + note.boxes),
+                    subtitle: one || note.from.isEmpty ? note.subject : "\(note.from): \(note.subject)", icon: "envelope.fill", tint: note.tint,
+                    actionTitle: note.canOpen ? tr("Открыть", "Open") : nil, action: note.open, duration: 7, sound: "Tink", letters: note.count)
+    }
+
+    func pauseMail(until date: Date) {
+        mailPause.pause(until: date)
+        // Нажатая карточка уже закрыта. Письма, которые ждали очереди или выехали ей на смену, ещё не видели — их в сводку.
+        mailPause.collect(waiting: deferredPeeks.removeLetters())
+        if let next = peek, next.style == .mail {
+            mailPause.collect(waiting: next.letters)
+            onPeekClose?()
+        }
+    }
+
+    /// Пауза кончилась: всё пропущенное одной карточкой. Прочитанное за это время не считаем.
+    func mailPauseEnded(_ missed: Int, _ newest: MailNote?, byHand: Bool) {
+        guard Prefs.bool(Prefs.mailEnabled), Prefs.bool(Prefs.mailNotify) else { return }
+        let count = min(missed, mail.unread(since: newest?.at) ?? missed)
+        guard count > 0 else { return }
+        // Самое свежее письмо могли уже прочитать — тогда не называем его.
+        var note = newest ?? MailNote(count: count, from: "", subject: "", boxes: "", tint: Theme.silver) { [weak self] in self?.openMail() }
+        if newest == nil || count < missed { note.from = ""; note.subject = tr("Во время паузы", "While paused"); note.open = { [weak self] in self?.openMail() } }
+        note.count = count
+        note.boxes = ""
+        var card = mailCard(note)
+        if note.from.isEmpty { card.title = Self.lettersTitle(count) }
+        card.waits = true
+        if byHand { card.sound = nil }
+        if presentationActive { deferredPeeks.append(card) } else { present(card) }   // после показа, а не вместо него
+    }
+
+    /// Ящик с непрочитанными, иначе первый; «Почта» закрыта и ящиков пока не видно — сама «Почта».
+    func openMail() {
+        if let target = mail.mainAccount { mail.open(target) } else { AppleMail.openApp() }
+    }
+
+    static func lettersTitle(_ n: Int) -> String { tr("\(n) \(lettersRu(n))", n == 1 ? "1 new email" : "\(n) new emails") }
 
     /// «Один PDF»: показываем файлы в чёлке, порядок меняют перетаскиванием, потом «Создать PDF».
     func startCompose(_ urls: [URL]) {
@@ -612,7 +706,7 @@ final class AppModel: ObservableObject {
         converter.onStart = { [weak self] action, urls in
             self?.present(Peek(style: .download, title: tr("Конвертирую · \(action.title)", "Converting · \(action.title)"),
                                subtitle: urls.count == 1 ? urls[0].lastPathComponent : tr("\(urls.count) \(Cleanup.filesRu(urls.count))", "\(urls.count) files"),
-                               icon: "wand.and.stars", tint: Theme.bar, duration: 30))
+                               icon: "wand.and.stars", tint: Theme.silver, duration: 30))
         }
         // Прогресс: кольцо в «выезде» обновляется, пока идёт конвертация, и выезд не гаснет.
         converter.onProgress = { [weak self] fraction in self?.converting(fraction) }
@@ -631,10 +725,10 @@ final class AppModel: ObservableObject {
                 : tr("Ни один PDF не стал меньше", "No PDF became smaller")
             self?.present(Peek(style: .download, title: title,
                                subtitle: tr("У этого PDF нет запаса для выбранного сжатия", "The selected level did not reduce this PDF"),
-                               icon: "doc", tint: Theme.bar, duration: 7))
+                               icon: "doc", tint: Theme.silver, duration: 7))
         }
         converter.onFail = { [weak self] action, message in
-            self?.present(Peek(style: .warning, title: tr("\(action.title): не получилось", "\(action.title) failed"), subtitle: message,
+            self?.present(Peek(style: .warning, title: tr("\(action.title): не получилось", "\(action.title) failed"), subtitle: message.capitalizedFirst,
                                icon: "exclamationmark.triangle.fill", tint: Theme.orange, duration: 7))
         }
         converter.onShelf = { [weak self] urls in self?.shelf.add(urls) }

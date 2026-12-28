@@ -102,7 +102,7 @@ func runAuditDataChecks() async throws {
     func require(_ value: Bool, _ message: String) throws {
         if !value { throw AuditDataFailure(message: message) }
     }
-    let suite = "Kladovka.MailAudit." + UUID().uuidString
+    let suite = TestSettings.suite("Kladovka.MailAudit." + UUID().uuidString)
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.register(defaults: [Prefs.mailEnabled: true, Prefs.mailNotify: true, Prefs.mailFromApple: false])

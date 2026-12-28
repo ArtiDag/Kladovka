@@ -114,7 +114,7 @@ final class CalendarService: ObservableObject {
             let account = c.source?.title ?? ""
             let google = account.lowercased().contains("google") || account.lowercased().hasSuffix("gmail.com")
                 || c.title.lowercased().hasSuffix("gmail.com")
-            return CalendarInfo(id: c.calendarIdentifier, title: c.title, account: account, color: c.color ?? .systemBlue,
+            return CalendarInfo(id: c.calendarIdentifier, title: c.title, account: account, color: c.color ?? .systemGray,
                                 isGoogle: google, allowsEdits: c.allowsContentModifications)
         }
         .sorted { ($0.account, $0.title) < ($1.account, $1.title) }
@@ -194,7 +194,7 @@ final class CalendarService: ObservableObject {
             let entry = CalendarEntry(id: identifier + "\(start.timeIntervalSince1970)", eventID: event.calendarItemIdentifier,
                                       title: event.title ?? tr("Событие", "Event"), start: start, end: end,
                                       allDay: event.isAllDay, calendarID: calendar.calendarIdentifier,
-                                      color: calendar.color ?? .systemBlue, link: Self.link(in: event))
+                                      color: calendar.color ?? .systemGray, link: Self.link(in: event))
             entries.append(entry)
         }
         entries.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }

@@ -91,8 +91,8 @@ struct TabButton: View {
             PanelHeaderIcon(symbol, selected: active)
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 {
-                        Text("\(badge)").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
-                            .padding(.horizontal, 3.5).frame(minWidth: 12, minHeight: 12)
+                        Text("\(badge)").font(.system(size: TextSize.mini, weight: .bold)).foregroundStyle(.black)
+                            .padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
                             .background(Capsule().fill(Color.white))
                             .offset(x: 3, y: -3)
                     }
@@ -114,7 +114,8 @@ struct HomeView: View {
 
     var body: some View {
         HomePanelContent(showsWeather: Prefs.bool(Prefs.weatherEnabled), showsMeeting: model.calendar.next != nil,
-                         music: MusicCard(media: model.media), weather: WeatherStrip(weather: model.weather),
+                         musicHeight: model.homeMusicHeight,
+                         music: HomeMusic(model: model, media: model.media, notes: model.quick.notes), weather: WeatherStrip(weather: model.weather),
                          meeting: MeetingBar(calendar: model.calendar, open: {
                              withAnimation(NotchController.open) { model.tab = .calendar }
                          }))
@@ -131,7 +132,7 @@ struct WeatherStrip: View {
         WeatherStripContent(snapshot: WeatherStripSnapshot(temperature: weather.temp, city: weather.city,
             condition: weather.condition, low: weather.dayLo, high: weather.dayHi,
             loading: weather.loading, stale: weather.forecastIsStale, error: weather.forecastError,
-            lastUpdated: weather.lastUpdated, precipitation: weather.precip, isDay: weather.isDay),
+            lastUpdated: weather.lastUpdated, precipitation: weather.precip, isDay: weather.isDay, fahrenheit: weather.fahrenheit),
             atmosphere: atmosphere, refresh: { weather.refresh() })
     }
 }
@@ -148,10 +149,9 @@ struct MusicCard: View {
                                                          artwork: media.artwork, playing: media.isPlaying,
                                                          duration: media.duration, elapsed: media.elapsed(at: context.date)),
                              hasTrack: media.hasTrack, playerIcon: media.player?.icon, playerName: media.player?.name ?? "",
-                             canLike: media.player?.bundleID == "com.spotify.client", liked: media.liked,
                              isControllingPlayback: media.isControllingPlayback,
                              subtitleAction: needsAccess ? { YandexPlaybackController.requestAuthorization() } : nil,
-                             openPlayer: { media.openPlayer() }, like: { media.like() },
+                             openPlayer: { media.openPlayer() },
                              previous: { media.previous() }, togglePlayback: {
                                  if media.hasTrack { media.togglePlayPause() } else { media.playOrOpen() }
                              }, next: { media.next() }, seek: { media.seek(to: $0) })
@@ -166,12 +166,9 @@ struct MusicCardContent: View {
     var hasTrack = true
     var playerIcon: NSImage?
     var playerName = ""
-    var canLike = false
-    var liked = false
     var isControllingPlayback = false
     var subtitleAction: (() -> Void)?
     var openPlayer: () -> Void = {}
-    var like: () -> Void = {}
     var previous: () -> Void = {}
     var togglePlayback: () -> Void = {}
     var next: () -> Void = {}
@@ -182,10 +179,10 @@ struct MusicCardContent: View {
             Button(action: openPlayer) {
                 artwork
                     .overlay(alignment: .bottomTrailing) {
-                        if let icon = playerIcon {
+                        if let icon = playerIcon, showsArtwork {
                             Image(nsImage: icon).resizable().frame(width: 18, height: 18)
                                 .padding(2)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.65)))
+                                .background(RoundedRectangle(cornerRadius: Radius.small).fill(.black.opacity(0.65)))
                                 .padding(5)
                         }
                     }
@@ -197,60 +194,52 @@ struct MusicCardContent: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(snapshot.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    Text(snapshot.title).font(.system(size: TextSize.regular, weight: .semibold)).foregroundStyle(.white)
                         .help(snapshot.title)
                     if let subtitleAction {
                         Button(action: subtitleAction) {
                             Text(tr("Разрешить управление…", "Allow playback controls…"))
-                                .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.9))
+                                .font(.system(size: TextSize.body)).foregroundStyle(Theme.text)
                         }
                         .buttonStyle(.plain).help(snapshot.subtitle)
                     } else {
-                        Text(snapshot.subtitle).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7))
+                        Text(snapshot.subtitle).font(.system(size: TextSize.body)).foregroundStyle(Theme.secondary)
                             .help(snapshot.subtitle)
                     }
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 8)
-                if hasTrack, snapshot.duration > 0 {
+                if !hasTrack {
+                    // Полоса остаётся на месте и без песни: плеер выглядит одинаково всегда.
+                    HStack(spacing: 8) {
+                        Text(Fmt.clock(0))
+                        Capsule().fill(Theme.fillStrong).frame(height: 4)
+                        Text("-" + Fmt.clock(0))
+                    }
+                    .font(.system(size: TextSize.small).monospacedDigit()).foregroundStyle(Theme.disabled)
+                    .frame(height: 20).accessibilityHidden(true)
+                } else if snapshot.duration > 0 {
                     HStack(spacing: 8) {
                         Text(Fmt.clock(snapshot.elapsed))
                         SeekBar(fraction: snapshot.elapsed / snapshot.duration, tint: .white) { seek($0 * snapshot.duration) }
                             .allowsHitTesting(!isControllingPlayback)
                         Text("-" + Fmt.clock(max(0, snapshot.duration - snapshot.elapsed)))
                     }
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.7))
+                    .font(.system(size: TextSize.small).monospacedDigit())
+                    .foregroundStyle(Theme.secondary)
                 }
-                HStack(spacing: 0) {
-                    Group {
-                        if canLike, hasTrack {
-                            Button(action: like) {
-                                Image(systemName: liked ? "heart.fill" : "heart")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(liked ? Theme.red : .white.opacity(0.8))
-                                    .frame(width: 32, height: 28).contentShape(Rectangle())
-                            }
-                            .buttonStyle(PressStyle())
-                            .help(tr("Нравится в Spotify", "Love in Spotify"))
-                            .accessibilityLabel(tr("Нравится в Spotify", "Love in Spotify"))
-                        } else { Color.clear.frame(width: 32, height: 28) }
+                HStack(spacing: 24) {
+                    control("backward.fill", TextSize.large, enabled: hasTrack && !isControllingPlayback, action: previous)
+                    if isControllingPlayback {
+                        ProgressView().controlSize(.small).frame(width: 34, height: 28)
+                            .accessibilityLabel(tr("Выполняется команда плеера", "Sending playback command"))
+                    } else {
+                        control(snapshot.playing ? "pause.fill" : "play.fill", TextSize.display, action: togglePlayback)
                     }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 24) {
-                        control("backward.fill", 14, enabled: hasTrack && !isControllingPlayback, action: previous)
-                        if isControllingPlayback {
-                            ProgressView().controlSize(.small).frame(width: 34, height: 28)
-                                .accessibilityLabel(tr("Выполняется команда плеера", "Sending playback command"))
-                        } else {
-                            control(snapshot.playing ? "pause.fill" : "play.fill", 20, action: togglePlayback)
-                        }
-                        control("forward.fill", 14, enabled: hasTrack && !isControllingPlayback, action: next)
-                    }
-                    Spacer(minLength: 8)
-                    Color.clear.frame(width: 32, height: 28)
+                    control("forward.fill", TextSize.large, enabled: hasTrack && !isControllingPlayback, action: next)
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.top, 8)
             }
             .frame(height: PanelLayout.musicHeight)
@@ -258,18 +247,22 @@ struct MusicCardContent: View {
         .frame(height: PanelLayout.musicHeight)
     }
 
+    private var showsArtwork: Bool { snapshot.artwork != nil && hasTrack }
+
     private var artwork: some View {
         ZStack {
             if let image = snapshot.artwork, hasTrack {
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
             } else {
-                Color.white.opacity(0.07)
-                Image(systemName: "music.note").font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.35))
+                // Значок программы занимает всю обложку: у него своя подложка, вторая рамка вокруг не нужна.
+                // Вокруг рисунка в самом файле значка есть прозрачные поля, поэтому он чуть крупнее места.
+                if let playerIcon { Image(nsImage: playerIcon).resizable().interpolation(.high).scaleEffect(1.22) }
+                else { Theme.fillFaint; Image(systemName: "music.note").font(.system(size: TextSize.hero, weight: .medium))
+                    .foregroundStyle(Theme.disabled) }
             }
         }
         .frame(width: PanelLayout.musicHeight, height: PanelLayout.musicHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
         // Keep the artwork's edge independent of incoming accent-color updates.
         .shadow(color: .black.opacity(hasTrack ? 0.18 : 0), radius: 10, y: 2)
     }
@@ -302,7 +295,7 @@ struct SeekBar: View {
             let f = drag.value ?? value
             let h: CGFloat = hover.value || drag.value != nil ? 6 : 4
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.15))
+                Capsule().fill(Theme.fillStrong)
                 Capsule().fill(tint.opacity(0.9)).frame(width: max(h, geo.size.width * f))
             }
             .frame(height: h)
@@ -360,69 +353,149 @@ struct MeetingBarContent: View {
         let live = m.start <= now
         return HStack(spacing: 8) {
             Button(action: open) { HStack(spacing: 8) {
-            Image(systemName: "calendar").font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(live ? Theme.green : Theme.bar)
-            Text(m.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+            Image(systemName: "calendar").font(.system(size: TextSize.small, weight: .semibold))
+                .foregroundStyle(live ? Theme.green : Theme.silver)
+            Text(m.title).font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(.white).lineLimit(1)
             Text(live ? tr("идёт · до \(Fmt.time(m.end))", "now · until \(Fmt.time(m.end))") : "\(Fmt.time(m.start)) · \(Fmt.until(m.start, now: now))")
-                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary).lineLimit(1)
             Spacer(minLength: 4)
             }.frame(maxHeight: .infinity).contentShape(Rectangle()) }
             .buttonStyle(.plain)
             .help(tr("Все встречи дня", "All meetings for the day"))
             if m.link != nil {
                 Button(action: join) {
-                    Text(tr("Подключиться", "Join")).font(.system(size: 10, weight: .semibold)).foregroundStyle(.black)
-                        .padding(.horizontal, 9).padding(.vertical, 3.5)
-                        .background(Capsule().fill(live || m.start.timeIntervalSince(now) < 600 ? Theme.green : Color.white))
+                    Text(tr("Подключиться", "Join"))
                 }
-                .buttonStyle(PressStyle())
+                .buttonStyle(SilverButtonStyle())
                 .help(m.link?.host ?? "")
                 .accessibilityLabel(tr("Подключиться ко встрече", "Join meeting"))
             }
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Theme.fillFaint))
     }
 }
 
 // MARK: - Почта в верхней строке
 
-/// Конверт с числом непрочитанных; по клику — почта того ящика, где они есть.
-/// Значок настраивается: точка (по умолчанию), число или скрыть — красного нет нигде.
+/// Конверт: по клику меню — приходят ли письма, открыть почту, пауза. Письма молчат — конверт перечёркнут.
+/// Значок непрочитанных настраивается: точка (по умолчанию), число или скрыть — красного нет нигде.
 struct MailButton: View {
+    let model: AppModel
     @ObservedObject var mail: MailService
+    @ObservedObject var pause: MailPause
     @AppStorage(Prefs.mailBadge) private var badge = "dot"
+    @AppStorage(Prefs.mailEnabled) private var enabled = true
+    @AppStorage(Prefs.mailNotify) private var notify = true
+    @AppStorage(Prefs.mailFromApple) private var fromApple = false
+    @AppStorage(Prefs.mailFromCache) private var fromCache = false
+
+    /// «Почта» закрыта — ящиков не видно, но конверт нужен: он и объясняет, почему тихо.
+    static func isNeeded(_ mail: MailService) -> Bool {
+        !mail.allAccounts.isEmpty || Prefs.bool(Prefs.mailEnabled) && (Prefs.bool(Prefs.mailFromApple) || Prefs.bool(Prefs.mailFromCache))
+    }
+
+    private var state: MailState {
+        .of(enabled: enabled, notify: notify, pausedUntil: pause.isActive ? pause.until : nil,
+            own: mail.accounts.map { mail.status[$0.id]?.error == nil }, fromMail: fromApple, mailRunning: mail.appleIsRunning,
+            mailError: mail.appleError, fromCache: fromCache,
+            cacheDenied: model.mailCache.access == .denied)
+    }
 
     var body: some View {
-        if !mail.allAccounts.isEmpty {
-            let target = mail.allAccounts.first { (mail.status[$0.id]?.unread ?? 0) > 0 } ?? mail.allAccounts[0]
-            Button { mail.open(target) } label: {
-                PanelHeaderIcon("envelope")
-                    .overlay(alignment: .topTrailing) {
-                        if mail.totalUnread > 0, badge != "hidden" {
-                            if badge == "number" {
-                                Text(mail.totalUnread > 99 ? "99+" : "\(mail.totalUnread)")
-                                    .font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
-                                    .padding(.horizontal, 3.5).frame(minWidth: 13, minHeight: 13)
-                                    .background(Capsule().fill(Color.white.opacity(0.28)))
-                                    .offset(x: 4, y: -3)
-                            } else {
-                                // точка: «есть непрочитанные» — без цифры и без красного
-                                Circle().fill(Color.white.opacity(0.85))
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 3, y: -3)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
+        let state = state
+        // Система оставляет от значка меню одну картинку, без черты и точки непрочитанных.
+        // Поэтому значок рисуем сами, а меню лежит поверх с пустой картинкой.
+        PanelHeaderIcon("envelope")
+            .modifier(SlashedIcon(on: state.isSilent))
+            .overlay(alignment: .topTrailing) { unreadBadge }
+            .accessibilityHidden(true)
+            .overlay {
+                Menu {
+                    Text(state.title())
+                    Divider()
+                    Button(openTitle) { model.openMail() }
+                    Divider()
+                    actions(state)
+                } label: {
+                    Image(nsImage: Self.blank)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .help(help(state))
+                .accessibilityLabel(tr("Почта", "Mail"))
+                .accessibilityValue(state.title() + ". " + tr("Непрочитанных: \(mail.totalUnread)", "Unread: \(mail.totalUnread)"))
             }
-            .buttonStyle(PressStyle())
-            .help(mail.allAccounts.map { "\($0.email): \(mail.status[$0.id]?.unread.map(String.init) ?? "—")" }.joined(separator: "\n"))
-            .accessibilityLabel(tr("Почта", "Mail"))
-            .accessibilityValue(tr("Непрочитанных: \(mail.totalUnread)", "Unread: \(mail.totalUnread)"))
+    }
+
+    private static let blank = NSImage(size: NSSize(width: PanelHeaderMetrics.compactSlot, height: PanelHeaderMetrics.height))
+
+    private func help(_ state: MailState) -> String {
+        ([state.title()] + mail.allAccounts.map { "\($0.email): \(mail.status[$0.id]?.unread.map(String.init) ?? "—")" }).joined(separator: "\n")
+    }
+
+    private var openTitle: String {
+        mail.mainAccount.map { mail.isFromMailApp($0) } ?? true ? tr("Открыть «Почту»", "Open Mail") : tr("Открыть почту", "Open mailbox")
+    }
+
+    @ViewBuilder private func actions(_ state: MailState) -> some View {
+        switch state {
+        case .paused:
+            Button(tr("Включить сейчас", "Resume now")) { pause.resume() }
+        case .off:
+            Button(tr("Включить уведомления", "Turn on notifications")) {
+                pause.cancel()   // просили включить — значит, сейчас
+                enabled = true
+                notify = true
+                Task { await mail.checkAll() }
+            }
+        case .denied:
+            Button(tr("Разрешить…", "Allow…")) { AppleMail.openAutomationPrivacy() }
+        case .noDiskAccess:
+            Button(tr("Разрешить…", "Allow…")) { NotificationCache.openPrivacy() }
+        case .closed:
+            EmptyView()
+        case .arriving, .failing:
+            Button(tr("Пауза на час", "Pause for an hour")) { model.pauseMail(until: Date().addingTimeInterval(3600)) }
+            Button(MailPause.isNight(Date()) ? tr("Пауза до утра", "Pause until morning") : tr("Пауза до завтра", "Pause until tomorrow")) {
+                model.pauseMail(until: MailPause.morning())
+            }
+            Button(tr("Выключить уведомления", "Turn off notifications")) { notify = false }
         }
     }
+
+    @ViewBuilder private var unreadBadge: some View {
+        if mail.totalUnread > 0, badge != "hidden" {
+            if badge == "number" {
+                Text(mail.totalUnread > 99 ? "99+" : "\(mail.totalUnread)")
+                    .font(.system(size: TextSize.mini, weight: .bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
+                    .background(Capsule().fill(Theme.disabled))
+                    .offset(x: 4, y: -3)
+            } else {
+                // точка: «есть непрочитанные» — без цифры и без красного
+                Circle().fill(Theme.text)
+                    .frame(width: 6, height: 6)
+                    .offset(x: 3, y: -3)
+            }
+        }
+    }
+}
+
+/// Перечёркнутый значок: вокруг черты просвет, как в системных «…slash».
+struct SlashedIcon: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .overlay { line(4.5).blendMode(.destinationOut) }
+                .compositingGroup()
+                .overlay { line(1.4).foregroundStyle(.white.opacity(0.78)) }
+        } else {
+            content
+        }
+    }
+    private func line(_ width: CGFloat) -> some View { Capsule().frame(width: 18, height: width).rotationEffect(.degrees(45)) }
 }
 
 // MARK: - Таймер в верхней строке
@@ -431,21 +504,24 @@ struct MailButton: View {
 /// Running controls live in its menu instead of expanding the entire header.
 struct HeaderTimer: View {
     @ObservedObject var timer: FocusTimer
+    @AppStorage(Prefs.pomodoro) private var pomodoro = false
 
     var body: some View {
         Menu {
             if timer.isRunning {
+                if let phase = timer.phaseTitle { Text(phase) }
                 Button(timer.isPaused ? tr("Продолжить таймер", "Resume timer") : tr("Пауза таймера", "Pause timer")) {
                     timer.togglePause()
                 }
                 Divider()
+                Button(tr("Добавить 5 минут", "Add 5 minutes")) { timer.extend(by: 300) }
                 Button(tr("Добавить минуту", "Add a minute")) { timer.extend(by: 60) }
                 Button(tr("Убрать минуту", "Subtract a minute")) { timer.extend(by: -60) }
                 Divider()
                 Button(tr("Остановить таймер", "Stop timer")) { timer.stop() }
             } else {
                 ForEach(FocusTimer.presets, id: \.self) { minutes in
-                    Button(tr("\(minutes) минут", "\(minutes) minutes")) { timer.start(minutes: minutes) }
+                    Button(Fmt.minutes(minutes) + (minutes == FocusTimer.pomodoroWork && pomodoro ? tr(" · помодоро", " · Pomodoro") : "")) { timer.start(preset: minutes) }
                 }
             }
         } label: {
@@ -456,7 +532,7 @@ struct HeaderTimer: View {
                             MiniRing(fraction: 1 - timer.progress(at: context.date), color: Theme.orange)
                                 .frame(width: 10, height: 10)
                             Text(Fmt.clock(timer.remaining(at: context.date)))
-                                .font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .font(.system(size: TextSize.small, weight: .semibold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle(.white)
                         }
                     }
@@ -488,15 +564,15 @@ struct ShelfView: View {
 
     var body: some View {
         if shelf.items.isEmpty {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
                 .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                 .foregroundStyle(.white.opacity(targeted ? 0.6 : 0.2))
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(targeted ? 0.08 : 0.03)))
+                .background(RoundedRectangle(cornerRadius: Radius.large, style: .continuous).fill(Color.white.opacity(targeted ? 0.08 : 0.03)))
                 .overlay(VStack(spacing: 6) {
-                    Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.5))
-                    Text(tr("Перетащи файлы на чёлку", "Drop files on the notch")).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                    Image(systemName: "tray.and.arrow.down.fill").font(.system(size: TextSize.display)).foregroundStyle(Theme.tertiary)
+                    Text(tr("Перетащи файлы на чёлку", "Drop files on the notch")).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Theme.tertiary)
                     Text(tr("Они полежат здесь, потом перетащи их куда нужно или отправь по AirDrop", "They'll wait here — drag them anywhere later or send via AirDrop"))
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+                        .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                 })
                 .animation(.easeOut(duration: 0.15), value: targeted)
         } else {
@@ -528,7 +604,7 @@ struct ShelfView: View {
                     do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch { return }
                     highlighted.value = nil
                 }
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
                     .fill(Color.white.opacity(targeted ? 0.08 : 0)))
                 VStack(spacing: 8) {
                     shelfButton("AirDrop", symbol: "airplayaudio") { shelf.airDrop(shelf.items) }
@@ -540,18 +616,34 @@ struct ShelfView: View {
     }
 
     private var insertionMarker: some View {
-        Capsule().fill(Theme.bar).frame(width: 2, height: 82)
+        Capsule().fill(Theme.silver).frame(width: 2, height: 82)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private func shelfButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                .font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity).padding(.vertical, 7)
-                .background(Capsule().fill(Color.white.opacity(0.09)))
+                .background(SilverGlass())
         }
         .buttonStyle(PressStyle())
+    }
+}
+
+/// Имя файла в две строки: переносится только между словами, длинное сокращается в середине, и расширение видно всегда.
+enum ShelfName {
+    static func width(_ s: String) -> CGFloat {
+        (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: TextSize.small, weight: .medium)]).width
+    }
+    @MainActor static func lines(_ name: String, width: CGFloat) -> [String] {
+        func fits(_ s: String) -> Bool { Self.width(s) <= width }
+        if fits(name) { return [name] }
+        let words = name.components(separatedBy: " ")
+        var first = 0
+        while first < words.count - 1, fits(words[...first].joined(separator: " ")) { first += 1 }
+        guard first > 0 else { return [name] }
+        return [words[..<first].joined(separator: " "), words[first...].joined(separator: " ")]
     }
 }
 
@@ -575,18 +667,22 @@ struct ShelfTile: View {
                 else { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit() }
             }
             .frame(width: 52, height: 44)
-            Text(url.lastPathComponent)
-                .font(.system(size: 9.5, weight: .medium)).foregroundStyle(.white.opacity(0.85))
-                .lineLimit(2).multilineTextAlignment(.center)
-                .frame(width: 76)
+            VStack(spacing: 0) {
+                ForEach(Array(ShelfName.lines(url.lastPathComponent, width: 78).enumerated()), id: \.offset) { _, line in
+                    Text(line).lineLimit(1).truncationMode(.middle)
+                        .minimumScaleFactor(ShelfName.width(line) <= 78 * 1.14 ? 0.87 : 1)   // почти влезло — чуть мельче, а не с многоточием
+                }
+            }
+            .font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.text)
+            .frame(width: 79).accessibilityElement(children: .ignore).accessibilityLabel(url.lastPathComponent)
         }
         .padding(.vertical, 8)
         .frame(width: ShelfRowLayout.tileWidth, height: ShelfRowLayout.tileHeight, alignment: .top)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(hover.value ? 0.1 : 0.05)))
+        .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Color.white.opacity(hover.value ? 0.1 : 0.05)))
         .overlay(
             // выделенные ⌘-кликом — рамкой; тащатся все разом
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.bar, lineWidth: 2)
+            RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
+                .stroke(Theme.silver, lineWidth: 2)
                 .opacity(shelf.selection.contains(url) || highlighted ? 1 : 0)
                 .animation(.easeOut(duration: 0.15), value: shelf.selection.contains(url))
                 .allowsHitTesting(false)
@@ -605,8 +701,8 @@ struct ShelfTile: View {
         .overlay(alignment: .topTrailing) {
             if hover.value, !shelf.isDraggingOut {
                 Button { withAnimation(.easeOut(duration: 0.2)) { shelf.remove(url) } } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.85), Color.black.opacity(0.6))
+                    Image(systemName: "xmark.circle.fill").font(.system(size: TextSize.regular))
+                        .foregroundStyle(Theme.text, Color.black.opacity(0.6))
                 }
                 .buttonStyle(.plain)
                 .offset(x: 4, y: -4)
@@ -616,7 +712,7 @@ struct ShelfTile: View {
             if ShelfImage.supports(url), !shelf.isDraggingOut, hover.value || copied {
                 Button(action: copyImage) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: TextSize.mini, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 21, height: 21)
                         .background(Circle().fill(.black.opacity(0.8)))
@@ -718,7 +814,7 @@ struct DropZonesView: View {
                 let keys = WheelShortcuts.load()
                 Text(tr("Колесо при перетаскивании", "Wheel while dragging")
                      + ConvertMode.allCases.map { " · \(keys[$0].label) \($0.title)" }.joined())
-                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.65))
+                    .font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.secondary)
             }
         }
     }
@@ -753,7 +849,7 @@ struct DropZone: View {
 
     var body: some View {
         let on = targeted.value && enabled
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
         VStack(spacing: 6) {
             Image(systemName: symbol)
                 .resizable()
@@ -763,14 +859,14 @@ struct DropZone: View {
                 .frame(width: 22, height: 22)
 
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: TextSize.small, weight: .semibold))
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
             if let subtitle {
                 Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: TextSize.small))
+                    .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
             }
         }
@@ -780,14 +876,14 @@ struct DropZone: View {
         .help(title)
         .background {
             shape.fill(on
-                ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0x3e / 255, green: 0x48 / 255, blue: 0x57 / 255),
-                                               Color(red: 0x18 / 255, green: 0x1d / 255, blue: 0x27 / 255)],
+                ? AnyShapeStyle(LinearGradient(colors: [Theme.graphite,
+                                               Color(white: 0.11)],
                                       startPoint: .top, endPoint: .bottom))
-                : AnyShapeStyle(Color.white.opacity(0.07)))
+                : AnyShapeStyle(Theme.fillFaint))
         }
         .overlay {
             // тонкая светлая кромка сверху, как у стеклянных карточек macOS
-            shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(on ? 0.35 : 0.14), Color.white.opacity(0.04)],
+            shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(on ? 0.35 : 0.14), Theme.fillFaint],
                                               startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         }
         .clipShape(shape)
@@ -818,19 +914,19 @@ struct PDFCompressionView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text(tr("Сжать PDF", "Compress PDF"))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: TextSize.regular, weight: .semibold))
                 Text(fileLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .font(.system(size: TextSize.small))
+                    .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(fileLabel)
                 Spacer()
                 Button(action: close) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: TextSize.mini, weight: .semibold))
                         .frame(width: 26, height: 26)
-                        .background(Circle().fill(.white.opacity(0.08)))
+                        .background(Circle().fill(Theme.fill))
                 }
                 .buttonStyle(PressStyle())
                 .accessibilityLabel(tr("Закрыть сжатие PDF", "Close PDF compression"))
@@ -839,13 +935,13 @@ struct PDFCompressionView: View {
                 ForEach(PDFCompressionLevel.allCases) { level in
                     Button { choose(level) } label: {
                         VStack(spacing: 4) {
-                            Text(level.title).font(.system(size: 12, weight: .semibold))
-                            Text(level.detail).font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+                            Text(level.title).font(.system(size: TextSize.body, weight: .semibold))
+                            Text(level.detail).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 49)
                         .background(.white.opacity(level == .balanced ? 0.13 : 0.07),
-                                    in: RoundedRectangle(cornerRadius: 10))
+                                    in: RoundedRectangle(cornerRadius: Radius.medium))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
@@ -875,9 +971,9 @@ struct PDFCompressionView: View {
                             "Choose a level. Strong compression can blur small text in scans."))
                 }
             }
-            .font(.system(size: 11))
+            .font(.system(size: TextSize.small))
             .lineLimit(2)
-            .foregroundStyle(.white.opacity(0.72))
+            .foregroundStyle(Theme.secondary)
             .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -924,14 +1020,14 @@ struct ComposeView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("PDF").font(.system(size: 13, weight: .semibold))
+                    Text("PDF").font(.system(size: TextSize.regular, weight: .semibold))
                     Text(tr("\(files.count) \(Cleanup.filesRu(files.count)) · перетаскивай, чтобы задать порядок страниц",
                             "\(files.count) files · drag to set the page order"))
-                        .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5))
+                        .font(.system(size: TextSize.small)).foregroundStyle(Theme.tertiary)
                 }
                 Spacer()
-                button(tr("Отмена", "Cancel"), Color.white.opacity(0.1)) { model.cancelCompose() }
-                button(tr("Создать PDF", "Create PDF"), Theme.bar) { model.finishCompose() }
+                Button(tr("Отмена", "Cancel")) { model.cancelCompose() }.buttonStyle(GlassButtonStyle())
+                Button(tr("Создать PDF", "Create PDF")) { model.finishCompose() }.buttonStyle(SilverButtonStyle())
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Self.gap) {
@@ -959,16 +1055,16 @@ struct ComposeView: View {
                     }
                 }
                 .frame(width: Self.tileWidth, height: 78)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Theme.fillFaint))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
                 Text("\(index + 1)")
-                    .font(.system(size: 10, weight: .bold)).monospacedDigit()
+                    .font(.system(size: TextSize.mini, weight: .bold)).monospacedDigit()
                     .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 16)
-                    .background(Capsule().fill(Color(red: 0x3e / 255, green: 0x48 / 255, blue: 0x57 / 255)))
+                    .background(Capsule().fill(Theme.graphite))
                     .offset(x: 4, y: 4)
             }
             Text(u.deletingPathExtension().lastPathComponent)
-                .font(.system(size: 9.5)).foregroundStyle(.white.opacity(0.75))
+                .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                 .lineLimit(1).truncationMode(.middle)
                 .frame(width: Self.tileWidth)
         }
@@ -1004,14 +1100,5 @@ struct ComposeView: View {
     private func visualOffset(_ u: URL) -> CGFloat {
         guard let d = drag.value, d.url == u, let cur = model.composeFiles.firstIndex(of: u) else { return 0 }
         return d.dx - CGFloat(cur - d.start) * (Self.tileWidth + Self.gap)
-    }
-
-    private func button(_ title: String, _ color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 11.5, weight: .semibold))
-                .padding(.horizontal, 12).frame(height: 26)
-                .background(Capsule().fill(color))
-        }
-        .buttonStyle(PressStyle())
     }
 }

@@ -33,54 +33,18 @@ final class SettingsWindowController {
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, activities, mail
-    case music, calendar, recording, widgets, timer, lockScreen, files, notifications
-    static let rootTabs: [Self] = [.general, .activities, .mail, .widgets]
-    static let features: [Self] = [.music, .calendar, .recording, .widgets, .timer, .lockScreen, .files, .notifications]
+    case general, activities, mail, widgets
+    static let rootTabs = allCases
     var id: Self { self }
-    var isLeaf: Bool { !Self.rootTabs.contains(self) }
-    var root: Self {
-        switch self {
-        case .appearance, .lockScreen, .files: return .general
-        case .music, .calendar, .recording, .timer, .notifications: return .activities
-        default: return self
-        }
-    }
     var title: String {
         switch self {
         case .general: return tr("Общее", "General")
-        case .appearance: return tr("Панель", "Panel")
         case .activities: return tr("Функции", "Features")
         case .mail: return tr("Почта", "Mail")
-        case .music: return tr("Музыка", "Music")
-        case .calendar: return tr("Календарь и встречи", "Calendar and meetings")
-        case .recording: return tr("Запись экрана", "Screen recording")
         case .widgets: return tr("Виджеты", "Widgets")
-        case .timer: return tr("Таймер", "Timer")
-        case .lockScreen: return tr("Экран блокировки", "Lock screen")
-        case .files: return tr("Файлы", "Files")
-        case .notifications: return tr("Уведомления", "Notifications")
         }
     }
-    var symbol: String {
-        switch self {
-        case .general: return "gearshape"
-        case .appearance: return "rectangle.topthird.inset.filled"
-        case .activities: return "square.grid.2x2"
-        case .mail: return "envelope"
-        case .music: return "music.note"
-        case .calendar: return "calendar"
-        case .recording: return "record.circle"
-        case .widgets: return "cloud.sun"
-        case .timer: return "timer"
-        case .lockScreen: return "lock"
-        case .files: return "doc.on.doc"
-        case .notifications: return "bell"
-        }
-    }
-    var subtitle: String { "" }
     var preferredHeight: CGFloat { 520 }
-
 }
 
 /// Original four direct settings pages, with one scroll container per page.
@@ -97,11 +61,8 @@ struct SettingsShell<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker(tr("Раздел настроек", "Settings section"), selection: Binding(get: { selection.root }, set: { selection = $0 })) {
-                ForEach(SettingsSection.rootTabs) { tab in Text(tab.title).tag(tab) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            .font(SettingsDesign.body).controlSize(.regular)
+            GlassTabs(title: tr("Раздел настроек", "Settings section"), selection: $selection,
+                      options: SettingsSection.rootTabs.map { ($0, $0.title) })
             .padding(.horizontal, SettingsDesign.pageInset).padding(.vertical, 12)
             Rectangle().fill(SettingsDesign.dividerColor).frame(height: 1)
             GeometryReader { viewport in
@@ -113,7 +74,7 @@ struct SettingsShell<Content: View>: View {
                             .padding(.horizontal, SettingsDesign.pageInset).padding(.top, 16).padding(.bottom, 20)
                             .environment(\.settingsEmbedded, true)
                     }
-                    .id(selection.root)
+                    .id(selection)
                     .onPreferenceChange(SettingsScrollTargetKey.self) { target in
                         guard let target else { return }
                         DispatchQueue.main.async {
@@ -122,11 +83,8 @@ struct SettingsShell<Content: View>: View {
                     }
                 }
             }
-
-
-
         }
-        .font(.system(size: 13))
+        .font(.system(size: TextSize.regular))
         .background(SettingsDesign.windowColor)
         .frame(minWidth: 520, minHeight: 340)
         .overlayScrollbars()
@@ -148,108 +106,13 @@ private extension EnvironmentValues {
     }
 }
 
-/// Keep the native switch and its accessibility label while aligning every
-/// control to the trailing edge of the available settings row.
-private struct SettingsToggleRowStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 12) {
-            configuration.label
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityHidden(true)
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-                .labelsHidden().toggleStyle(.switch)
-                .tint(SettingsDesign.accent)
-                .fixedSize()
-        }
-        .frame(minHeight: 26)
-    }
-}
-
-/// Controls can be embedded in a direct page without adding another scroller.
-struct CompactSettingsForm<Content: View>: View {
-    let content: Content
-    @Environment(\.settingsEmbedded) private var embedded
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 12) { content }
-            .toggleStyle(SettingsToggleRowStyle()).controlSize(.small)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-    var body: some View {
-        Group {
-            if embedded { controls }
-            else {
-                ScrollView {
-                    controls.padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 18)
-                }.overlayScrollbars()
-            }
-        }
-    }
-}
-
-/// Root settings use the full row width, with controls at a consistent trailing edge.
-struct SettingsControlRow<Control: View>: View {
-    let title: String
-    var divider = true
-    let control: Control
-    init(_ title: String, divider: Bool = true, @ViewBuilder control: () -> Control) {
-        self.title = title; self.divider = divider; self.control = control()
-    }
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 16) {
-                Text(title).font(.system(size: 13)).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                control.fixedSize(horizontal: true, vertical: false)
-            }
-            .frame(minHeight: 40)
-            if divider { Rectangle().fill(SettingsDesign.dividerColor).frame(height: 1) }
-        }
-    }
-}
-
-private struct SettingsControlList<Content: View>: View {
-    let content: Content
-    @Environment(\.settingsEmbedded) private var embedded
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 0) { content }
-            .toggleStyle(.switch).controlSize(.small)
-            .tint(SettingsDesign.accent)
-    }
-    var body: some View {
-        Group {
-            if embedded { controls }
-            else {
-                ScrollView {
-                    controls.padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 16)
-                }.overlayScrollbars()
-            }
-        }
-    }
-}
-
-private struct SettingsPageSection<Content: View>: View {
-    let title: String
-    let content: Content
-    init(_ title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            content
-        }
-    }
-}
-
 struct GeneralSettingsPage: View {
     var previewLockScreen: () -> Void = {}
     var lockScreenError: String?
+    var showWelcome: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsDesign.sectionGap) {
-            GeneralSettings()
+            GeneralSettings(showWelcome: showWelcome)
             LockScreenSettings(preview: previewLockScreen, error: lockScreenError)
             FileSettings()
         }
@@ -293,40 +156,6 @@ private struct SettingsRowLabel: View {
     }
 }
 
-struct FunctionsSettingsContent: View {
-    var statuses: [SettingsSection: String] = [:]
-    var warnings: Set<SettingsSection> = []
-    var open: (SettingsSection) -> Void = { _ in }
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ForEach(SettingsSection.features) { feature in
-                    Button { open(feature) } label: {
-                        HStack(spacing: 12) {
-                            Text(feature.title).foregroundStyle(.primary)
-                            Spacer(minLength: 12)
-                            if let status = statuses[feature] {
-                                Text(status).font(.system(size: 11))
-                                    .foregroundStyle(warnings.contains(feature) ? Color.orange : Color.secondary)
-                                    .lineLimit(1).truncationMode(.middle)
-                            }
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .frame(minHeight: 34).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(feature.title + (statuses[feature].map { ", " + $0 } ?? ""))
-                    if feature != SettingsSection.features.last { Rectangle().fill(SettingsDesign.dividerColor).frame(height: 1) }
-                }
-            }
-            .padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 18)
-        }
-        .overlayScrollbars()
-    }
-}
-
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @AppStorage(Prefs.language) private var language = "auto"
@@ -337,22 +166,15 @@ struct SettingsView: View {
         SettingsShell(selection: $section.value) { selected in
             Group {
                 switch selected {
-                case .general: GeneralSettingsPage(previewLockScreen: { model.onPreviewLockScreen?() }, lockScreenError: model.lockScreenError)
-                case .appearance: AppearanceSettings()
+                case .general: GeneralSettingsPage(previewLockScreen: { model.onPreviewLockScreen?() }, lockScreenError: model.lockScreenError,
+                                                          showWelcome: { WelcomeWindowController.shared.show(model: model) })
                 case .activities:
                     NotchSettingsPage(music: MusicSettings(media: model.media),
                                       recording: SystemRecordingSettings(service: model.recording),
                                       calendar: CalendarSettings(model: model, calendar: model.calendar),
                                       notifications: NotificationSettings(model: model))
-                case .music: MusicSettings(media: model.media)
-                case .calendar: CalendarSettings(model: model, calendar: model.calendar)
-                case .recording: SystemRecordingSettings(service: model.recording)
-                case .notifications: NotificationSettings(model: model)
-                case .timer: TimerSettings()
-                case .lockScreen: LockScreenSettings(preview: { model.onPreviewLockScreen?() }, error: model.lockScreenError)
-                case .mail: MailSettings(mail: model.mail, cache: model.mailCache, draft: mailEntry)
+                case .mail: MailSettings(mail: model.mail, cache: model.mailCache, pause: model.mailPause, draft: mailEntry)
                 case .widgets: WidgetsSettings(model: model)
-                case .files: FileSettings()
                 }
             }
             .id(language)
@@ -397,13 +219,13 @@ struct WidgetsSettingsContent: View {
                 if weatherOn {
                     if let temperature = weather.temp {
                         SettingsDesignRow(tr("Сейчас", "Now"), caption: weather.caption) {
-                            Text("\(temperature)°").font(.system(size: 13, weight: .semibold))
+                            Text("\(temperature)°").font(.system(size: TextSize.regular, weight: .semibold))
                                 .foregroundStyle(.primary).monospacedDigit()
                         }
                     }
                     SettingsDesignContentRow(minHeight: 52, alignmentID: "weather.forecast") {
                         SettingsRowLabel(title: tr("Прогноз", "Forecast"), caption: forecastStatus,
-                                         captionColor: weather.forecastError != nil || weather.forecastIsStale ? .orange : SettingsDesign.helpColor,
+                                         captionColor: weather.forecastError != nil || weather.forecastIsStale ? Theme.orange : SettingsDesign.helpColor,
                                          alignmentID: "weather.forecast")
                     } control: {
                         Button(weather.refreshing ? tr("Обновляю…", "Updating…") : tr("Обновить", "Refresh"), action: refresh)
@@ -427,7 +249,7 @@ struct WidgetsSettingsContent: View {
                         Text(tr("Найти город", "Find a city")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                             .recordSettingsAlignment(.rowTitle, id: "weather.search.label")
                         HStack(spacing: 8) {
-                            TextField(tr("Название города", "City name"), text: $query)
+                            TextField(tr("Название города", "City name"), text: $query).glassField()
                                 .accessibilityLabel(tr("Название города", "City name"))
                                 .frame(minWidth: 0, maxWidth: .infinity).onSubmit(search)
                             Button(tr("Найти", "Find"), action: search)
@@ -439,7 +261,7 @@ struct WidgetsSettingsContent: View {
                                 Text(tr("Ищу города…", "Searching cities…")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                             }
                         } else if let error = weather.searchError {
-                            Text(error).font(SettingsDesign.help).foregroundStyle(.orange)
+                            Text(error).font(SettingsDesign.help).foregroundStyle(Theme.orange)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if weather.didSearch && weather.geoResults.isEmpty {
                             Text(tr("Город не найден. Уточни название.", "No cities found. Try a more specific name."))
@@ -454,7 +276,7 @@ struct WidgetsSettingsContent: View {
                                     .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     .recordSettingsAlignment(.rowTitle, id: "weather.result." + result.id.uuidString)
                             } control: {
-                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                                Image(systemName: "chevron.right").font(.system(size: TextSize.mini, weight: .medium))
                                     .foregroundStyle(SettingsDesign.helpColor)
                             }
                             .contentShape(Rectangle())
@@ -466,10 +288,8 @@ struct WidgetsSettingsContent: View {
             SettingsDesignSection(tr("Атмосфера", "Atmosphere")) {
                 SettingsDesignRow(tr("Эффект", "Effect"),
                                   caption: tr("Оттенок и короткая сцена в строке погоды", "Tint and a short scene in the weather row"), divider: false) {
-                    Picker(tr("Режим атмосферы", "Atmosphere mode"), selection: $atmosphere) {
-                        ForEach(Atmosphere.allCases, id: \.self) { mode in Text(mode.title).tag(mode.rawValue) }
-                    }
-                    .labelsHidden().fixedSize().frame(width: SettingsDesign.controlColumnWidth, alignment: .trailing)
+                    GlassPicker(title: tr("Режим атмосферы", "Atmosphere mode"), selection: $atmosphere,
+                                options: Atmosphere.allCases.map { ($0.rawValue, $0.title) })
                 }
                 SettingsDesignDisclosure(tr("Режим «По погоде»", "Follow weather mode"), divider: false) {
                     Text(tr("«По погоде» берёт текущую погоду. Иконка в покое статична и коротко оживает при открытии панели и при наведении на строку погоды. При уменьшении движения анимации нет.",
@@ -517,7 +337,9 @@ struct WidgetsSettings: View {
 // MARK: - Общее
 
 struct GeneralSettings: View {
+    var showWelcome: () -> Void = {}
     @AppStorage(Prefs.expandOnHover) private var hover = true
+    @AppStorage(Prefs.quietInFullscreen) private var quietInFullscreen = true
     @AppStorage(Prefs.language) private var language = "auto"
     @AppStorage(Prefs.showMenuBarIcon) private var menuIcon = true
     @AppStorage(Prefs.notifySound) private var sound = true
@@ -536,27 +358,24 @@ struct GeneralSettings: View {
                 if login.value == .requiresApproval {
                     HStack(spacing: 10) {
                         Text(tr("Подтверди запуск в «Объектах входа».", "Confirm startup in Login Items."))
-                            .font(SettingsDesign.help).foregroundStyle(.orange)
+                            .font(SettingsDesign.help).foregroundStyle(Theme.orange)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Button(tr("Открыть…", "Open…")) { SMAppService.openSystemSettingsLoginItems() }
                     }.padding(.vertical, 10)
                 }
                 if let error = loginError.value {
-                    Text(error).font(SettingsDesign.help).foregroundStyle(.red)
+                    Text(error).font(SettingsDesign.help).foregroundStyle(Theme.red)
                         .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
                 }
-                SettingsDesignRow(tr("Экран не гаснет", "Keep display on"),
-                                  caption: tr("Пока Кладовка запущена, Mac не выключает дисплей", "While Kladovka is running, your Mac keeps the display on")) {
-                    Toggle(tr("Экран не гаснет", "Keep display on"),
+                SettingsDesignRow(tr("Не выключать экран", "Keep display awake"),
+                                  caption: tr("Включать этот режим вместе с Кладовкой", "Turn this on whenever Kladovka starts")) {
+                    Toggle(tr("Не выключать экран", "Keep display awake"),
                            isOn: Binding(get: { stayAwakeAtLaunch }, set: setStayAwakeAtLogin)).labelsHidden()
                 }
                 SettingsDesignRow(tr("Язык", "Language")) {
-                    Picker(tr("Язык", "Language"), selection: $language) {
-                        Text(tr("Как в системе", "System default")).tag("auto")
-                        Text("Русский").tag("ru")
-                        Text("English").tag("en")
-                    }.labelsHidden().fixedSize().frame(width: 150, alignment: .trailing)
+                    GlassPicker(title: tr("Язык", "Language"), selection: $language,
+                                options: [("auto", tr("Как в системе", "System default")), ("ru", "Русский"), ("en", "English")])
                 }
                 SettingsDesignRow(tr("Звук уведомлений", "Notification sounds")) {
                     Toggle(tr("Звук уведомлений", "Notification sounds"), isOn: $sound).labelsHidden()
@@ -564,6 +383,7 @@ struct GeneralSettings: View {
                 SettingsDesignRow(tr("Иконка в строке меню", "Menu bar icon")) {
                     Toggle(tr("Иконка в строке меню", "Menu bar icon"), isOn: $menuIcon).labelsHidden()
                 }
+                SettingsDesignRow(tr("Знакомство с Кладовкой", "Welcome tour")) { Button(tr("Показать", "Show"), action: showWelcome) }
                 UpdateSettings()
                 SettingsDesignRow(tr("Горячая клавиша", "Keyboard shortcut"), divider: false, complex: true) { HotkeySettings() }
             }
@@ -571,14 +391,18 @@ struct GeneralSettings: View {
                 SettingsDesignRow(tr("Раскрывать при наведении", "Expand on hover")) {
                     Toggle(tr("Раскрывать при наведении", "Expand on hover"), isOn: $hover).labelsHidden()
                 }
+                SettingsDesignRow(tr("Не раскрывать на полном экране", "Stay closed in full screen"),
+                                  caption: tr("Напоминания и встречи всё равно появятся", "Reminders and meetings still appear")) {
+                    Toggle(tr("Не раскрывать на полном экране", "Stay closed in full screen"), isOn: $quietInFullscreen).labelsHidden()
+                }
                 SettingsDesignRow(tr("Расположение иконок", "Icon layout")) {
                     Button(tr("Настроить…", "Customize…")) { PanelCustomizationWindow.shared.show() }
                 }
                 SettingsDesignRow(tr("Прозрачность", "Transparency"), divider: false) {
                     HStack(spacing: 8) {
-                        Slider(value: Binding(get: { 1 - opacity }, set: { opacity = 1 - $0 }), in: 0...0.7)
+                        GlassSlider(title: tr("Прозрачность чёлки", "Notch transparency"),
+                                    value: Binding(get: { 1 - opacity }, set: { opacity = 1 - $0 }), range: 0...0.7)
                             .frame(width: 140)
-                            .accessibilityLabel(tr("Прозрачность чёлки", "Notch transparency"))
                         Text("\(Int(((1 - opacity) * 100).rounded())) %")
                             .font(SettingsDesign.body).monospacedDigit().frame(width: 40, alignment: .trailing)
                     }
@@ -615,36 +439,6 @@ struct GeneralSettings: View {
     }
 }
 
-struct AppearanceSettings: View {
-    var showsHover = true
-    @AppStorage(Prefs.expandOnHover) private var hover = true
-    @AppStorage(Prefs.panelOpacity) private var opacity = 1.0
-
-    var body: some View {
-        SettingsControlList {
-            if showsHover {
-            SettingsControlRow(tr("Раскрывать при наведении", "Expand on hover")) {
-                Toggle(tr("Раскрывать при наведении", "Expand on hover"), isOn: $hover).labelsHidden()
-            }
-            }
-            SettingsControlRow(tr("Расположение иконок", "Icon layout")) {
-                Button(tr("Настроить…", "Customize…")) { PanelCustomizationWindow.shared.show() }
-            }
-            SettingsControlRow(tr("Прозрачность", "Transparency"), divider: false) {
-                HStack(spacing: 10) {
-                    Slider(value: Binding(get: { 1 - opacity }, set: { opacity = 1 - $0 }), in: 0...0.7)
-                        .frame(width: 170)
-                        .accessibilityLabel(tr("Прозрачность чёлки", "Notch transparency"))
-                    Text("\(Int(((1 - opacity) * 100).rounded())) %")
-                        .monospacedDigit().frame(width: 40, alignment: .trailing)
-                }
-                .help(tr("0 % — чёрный, без прозрачности", "0% is black, no transparency"))
-            }
-        }
-    }
-
-}
-
 struct LockScreenSettings: View {
     var preview: () -> Void = {}
     var error: String?
@@ -657,7 +451,7 @@ struct LockScreenSettings: View {
     var body: some View {
         SettingsDesignSection(tr("Экран блокировки", "Lock screen")) {
             SettingsDesignRow(tr("Показывать карточки", "Show cards"),
-                              caption: tr("Напоминания, музыка, таймер и «Не выключать экран»", "Reminders, music, timer, and Keep Display Awake")) {
+                              caption: tr("Напоминания, музыка, таймер и «Не выключать экран»", "Reminders, music, timer, and “Keep display awake”")) {
                 Toggle(tr("Показывать карточки", "Show cards"), isOn: $enabled).labelsHidden()
             }
             if enabled {
@@ -680,7 +474,7 @@ struct LockScreenSettings: View {
                 Button(tr("Показать", "Show"), action: preview)
             }
             if enabled, let error {
-                Text(error).font(SettingsDesign.help).foregroundStyle(.orange)
+                Text(error).font(SettingsDesign.help).foregroundStyle(Theme.orange)
                     .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
             }
         }
@@ -698,17 +492,17 @@ struct FileSettings: View {
 
     var body: some View {
         SettingsDesignSection(tr("Файлы", "Files")) {
-            SettingsDesignRow(tr("Скриншоты на полку", "Screenshots on shelf"),
-                              caption: tr("Показывать карточку после снимка и добавлять сохранённый файл на полку",
+            SettingsDesignRow(tr("Снимки экрана на полку", "Screenshots on shelf"),
+                              caption: tr("Показывать карточку после снимка и класть файл на полку",
                                           "Show a card after capture and add the saved file to the shelf")) {
-                Toggle(tr("Скриншоты на полку", "Screenshots on shelf"), isOn: $screenshots).labelsHidden()
+                Toggle(tr("Снимки экрана на полку", "Screenshots on shelf"), isOn: $screenshots).labelsHidden()
             }
-            SettingsDesignRow(tr("Копировать скриншоты", "Copy screenshots"),
+            SettingsDesignRow(tr("Копировать снимки", "Copy screenshots"),
                               caption: immediateSave.value
                                 ? tr("Снимок сразу можно вставить через ⌘V. Файл тоже сохраняется", "Paste a capture right away with ⌘V. The file is saved too")
                                 : tr("Вставить через ⌘V можно, когда исчезнет миниатюра в углу экрана. Чтобы сразу — включи «Сохранять снимки сразу»",
                                      "Paste with ⌘V once the thumbnail in the corner disappears. To paste right away, turn on “Save screenshots immediately”")) {
-                Toggle(tr("Копировать скриншоты", "Copy screenshots"), isOn: $copied).labelsHidden()
+                Toggle(tr("Копировать снимки", "Copy screenshots"), isOn: $copied).labelsHidden()
             }
             if screenshots || copied {
                 SettingsDesignRow(tr("Сохранять снимки сразу", "Save screenshots immediately"),
@@ -730,12 +524,10 @@ struct FileSettings: View {
             if wheel {
                 ForEach(ConvertMode.allCases, id: \.self) { mode in
                     SettingsDesignRow(tr("Клавиши: \(mode.title.lowercased())", "Keys: \(mode.title.lowercased())")) {
-                        Picker(mode.title, selection: Binding(
+                        GlassPicker(title: mode.title, selection: Binding(
                             get: { shortcuts.value[mode] },
                             set: { shortcuts.value = shortcuts.value.assigning($0, to: mode); shortcuts.value.save() }
-                        )) {
-                            ForEach(WheelKeys.allCases) { Text($0.label).tag($0) }
-                        }.labelsHidden().fixedSize().frame(width: 150, alignment: .trailing)
+                        ), options: WheelKeys.allCases.map { ($0, $0.label) })
                     }
                 }
                 SettingsDesignRow(tr("Подсказка под колесом", "Hint below the wheel"),
@@ -744,15 +536,15 @@ struct FileSettings: View {
                 }
             }
             SettingsDesignDisclosure(tr("Как пользоваться колесом", "How to use the wheel")) {
-                Text(tr("Форматы, инструменты и действия (AirDrop, путь, Терминал) открываются своими клавишами. Занятое сочетание меняется местами с прежним. ⌥ и ⌘ в Finder отвечают за копирование и перенос: выбирай их, только если это не мешает. Чтобы увидеть остальные варианты, задержи файл на «Ещё». Результат появится рядом с оригиналом и на полке; оригинал сохраняется.",
-                        "Formats, tools, and actions (AirDrop, path, Terminal) each have their own keys. A combination already in use swaps places. In Finder, ⌥ copies and ⌘ moves, so choose them only if that suits you. Rest the file on More to see the other options. Results appear beside the original and on the shelf; the original is preserved."))
+                Text(tr("Форматы, обработка и действия (AirDrop, путь, Терминал) открываются своими клавишами. Занятое сочетание меняется местами с прежним. ⌥ и ⌘ в Finder отвечают за копирование и перенос: выбирай их, только если это не мешает. Чтобы увидеть остальные варианты, задержи файл на «Ещё». Результат появится рядом с оригиналом и на полке; оригинал сохраняется.",
+                        "Formats, edits, and actions (AirDrop, path, Terminal) each have their own keys. A combination already in use swaps places. In Finder, ⌥ copies and ⌘ moves, so choose them only if that suits you. Rest the file on More to see the other options. Results appear beside the original and on the shelf; the original is preserved."))
                 Text(tr("Файлы можно оставить на полке, перетащив их прямо на чёлку.", "Drop files directly onto the notch to keep them on the shelf."))
             }
             SettingsDesignDisclosure(tr("Дополнительные форматы", "Additional formats"),
                                      status: Converter.ffmpeg == nil ? tr("Нужен ffmpeg", "Needs ffmpeg") : tr("Доступны", "Available"), divider: false) {
                 Text(ffmpegStatus)
                 if Converter.ffmpeg == nil {
-                    Text("brew install ffmpeg").font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    Text("brew install ffmpeg").font(.system(size: TextSize.body, design: .monospaced)).textSelection(.enabled)
                 }
             }
         }
@@ -797,10 +589,8 @@ struct MusicSettingsContent: View {
                               ? tr("Из приложения, которое играет сейчас", "From the app currently playing")
                               : tr("Всегда Яндекс Музыка. Остальные приложения игнорируются.",
                                    "Always Yandex Music. Other apps are ignored.")) {
-                Picker(tr("Источник музыки", "Music source"), selection: $source) {
-                    ForEach(MusicSource.allCases) { item in Text(item.title).tag(item) }
-                }
-                .labelsHidden().frame(width: SettingsDesign.controlColumnWidth)
+                GlassPicker(title: tr("Источник музыки", "Music source"), selection: $source,
+                            options: MusicSource.allCases.map { ($0, $0.title) })
             }
             if source == .yandex, !controlAuthorized {
                 SettingsDesignRow(tr("Управление плеером", "Playback controls"),
@@ -875,7 +665,7 @@ struct CalendarSettingsContent: View {
                 if denied {
                     SettingsDesignContentRow(minHeight: 52, alignmentID: "calendar.access") {
                         SettingsRowLabel(title: tr("Доступ к календарям", "Calendar access"),
-                                         caption: tr("Разреши чтение событий", "Allow access to events"), captionColor: .orange, alignmentID: "calendar.access")
+                                         caption: tr("Разреши чтение событий", "Allow access to events"), captionColor: Theme.orange, alignmentID: "calendar.access")
                     } control: {
                         Button(tr("Разрешить…", "Allow…"), action: allow)
                     }
@@ -950,7 +740,7 @@ struct TimerSettings: View {
     var body: some View {
         SettingsDesignSection(tr("Таймер", "Timer")) {
             SettingsDesignRow(tr("Режим «Помодоро»", "Pomodoro mode"),
-                              caption: tr("25 минут фокуса, затем 5 минут отдыха", "25 minutes of focus, then a 5-minute break")) {
+                              caption: tr("25 минут работы, 5 минут отдыха. После четвёртого круга отдых длится 15 минут", "25 minutes of work, 5 minutes of rest. After the fourth round the rest is 15 minutes")) {
                 Toggle(tr("Режим «Помодоро»", "Pomodoro mode"), isOn: $pomodoro).labelsHidden()
             }
             SettingsDesignDisclosure(tr("Управление таймером", "Timer controls"), divider: false) {
@@ -991,7 +781,7 @@ struct NotificationSettingsContent: View {
             if reminders, !remindersAuthorized {
                 SettingsDesignContentRow(minHeight: 52, alignmentID: "reminders.access") {
                     SettingsRowLabel(title: tr("Доступ к напоминаниям", "Reminders access"),
-                                     caption: tr("Нет разрешения на чтение", "Read access is not allowed"), captionColor: .orange, alignmentID: "reminders.access")
+                                     caption: tr("Нет разрешения на чтение", "Read access is not allowed"), captionColor: Theme.orange, alignmentID: "reminders.access")
                 } control: {
                     Button(tr("Разрешить…", "Allow…"), action: allowReminders)
                 }
@@ -1043,7 +833,7 @@ struct ScreenRecordingSettingsContent: View {
                 SettingsDesignContentRow(minHeight: hasPermission ? 36 : 52, alignmentID: "recording.access") {
                     SettingsRowLabel(title: tr("Универсальный доступ", "Accessibility"),
                                      caption: hasPermission ? nil : tr("Нужен для обнаружения записи", "Needed to detect recordings"),
-                                     captionColor: hasPermission ? SettingsDesign.helpColor : .orange, alignmentID: "recording.access")
+                                     captionColor: hasPermission ? SettingsDesign.helpColor : Theme.orange, alignmentID: "recording.access")
                 } control: {
                     if hasPermission {
                         Text(tr("Разрешён", "Allowed")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
@@ -1081,7 +871,9 @@ struct MailSettingsAccount: Identifiable {
 
 struct MailSettingsIssue: Identifiable {
     let id: String
+    var title = tr("Нужен доступ", "Access needed")
     let message: String
+    var warning = true
     var actionTitle: String?
     var action: () -> Void = {}
 }
@@ -1094,16 +886,18 @@ struct MailAccountsContent<Advanced: View>: View {
     let accounts: [MailSettingsAccount]
     var entry: AnyView?
     var issues: [MailSettingsIssue]
+    var pause: String?
+    var resume: () -> Void
     var add: () -> Void
     var remove: (UUID) -> Void
     var check: () -> Void
     let advanced: Advanced
 
     init(enabled: Binding<Bool>, notify: Binding<Bool>, badge: Binding<String>, accounts: [MailSettingsAccount],
-         issues: [MailSettingsIssue] = [], entry: AnyView? = nil, add: @escaping () -> Void = {}, remove: @escaping (UUID) -> Void = { _ in },
+         issues: [MailSettingsIssue] = [], entry: AnyView? = nil, pause: String? = nil, resume: @escaping () -> Void = {}, add: @escaping () -> Void = {}, remove: @escaping (UUID) -> Void = { _ in },
          check: @escaping () -> Void = {}, @ViewBuilder advanced: () -> Advanced) {
         _enabled = enabled; _notify = notify; _badge = badge
-        self.accounts = accounts; self.issues = issues; self.entry = entry; self.add = add; self.remove = remove; self.check = check
+        self.accounts = accounts; self.issues = issues; self.entry = entry; self.pause = pause; self.resume = resume; self.add = add; self.remove = remove; self.check = check
         self.advanced = advanced()
     }
 
@@ -1117,13 +911,14 @@ struct MailAccountsContent<Advanced: View>: View {
                 SettingsDesignRow(tr("Показывать новые письма", "Show new emails"), caption: tr("Отправитель и тема в чёлке", "Sender and subject in the notch")) {
                     Toggle(tr("Показывать новые письма", "Show new emails"), isOn: $notify).labelsHidden()
                 }
-                SettingsDesignRow(tr("Значок непрочитанных", "Unread badge"), divider: false) {
-                    Picker(tr("Значок непрочитанных", "Unread badge"), selection: $badge) {
-                        Text(tr("Точка", "Dot")).tag("dot")
-                        Text(tr("Число", "Number")).tag("number")
-                        Text(tr("Скрыть", "Hidden")).tag("hidden")
+                if let pause {
+                    SettingsDesignRow(pause, caption: tr("Пропущенное придёт одной карточкой", "What you miss will come as one card")) {
+                        Button(tr("Включить сейчас", "Resume now"), action: resume)
                     }
-                    .labelsHidden().fixedSize().frame(width: 150, alignment: .trailing)
+                }
+                SettingsDesignRow(tr("Значок непрочитанных", "Unread badge"), divider: false) {
+                    GlassPicker(title: tr("Значок непрочитанных", "Unread badge"), selection: $badge,
+                                options: [("dot", tr("Точка", "Dot")), ("number", tr("Число", "Number")), ("hidden", tr("Скрыть", "Hidden"))])
                 }
             }
             SettingsDesignSection(tr("Ящики", "Accounts")) {
@@ -1134,7 +929,7 @@ struct MailAccountsContent<Advanced: View>: View {
                                 .lineLimit(1).truncationMode(.middle).help(account.email)
                                 .recordSettingsAlignment(.rowTitle, id: "mail." + account.id.uuidString)
                             Text(account.detail).font(SettingsDesign.help)
-                                .foregroundStyle(account.hasError ? Color.red : SettingsDesign.helpColor)
+                                .foregroundStyle(account.hasError ? Theme.red : SettingsDesign.helpColor)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .recordSettingsAlignment(.caption, id: "mail." + account.id.uuidString)
                         }
@@ -1144,7 +939,7 @@ struct MailAccountsContent<Advanced: View>: View {
                             Circle().fill(account.tint).frame(width: 7, height: 7).accessibilityHidden(true)
                             if account.removable {
                                 Button { remove(account.id) } label: {
-                                    Image(systemName: "trash").font(.system(size: 12)).frame(width: 22, height: 24)
+                                    Image(systemName: "trash").font(.system(size: TextSize.body)).frame(width: 22, height: 24)
                                 }
                                 .buttonStyle(.borderless).help(tr("Убрать ящик", "Remove account"))
                                 .accessibilityLabel(tr("Убрать ящик ", "Remove account ") + account.email)
@@ -1168,8 +963,8 @@ struct MailAccountsContent<Advanced: View>: View {
             SettingsDesignSection(tr("Подключение", "Connection")) {
                 ForEach(issues) { issue in
                     SettingsDesignContentRow(minHeight: 52, alignmentID: "mail.issue." + issue.id) {
-                        SettingsRowLabel(title: tr("Нужен доступ", "Access needed"), caption: issue.message,
-                                         captionColor: .orange, alignmentID: "mail.issue." + issue.id)
+                        SettingsRowLabel(title: issue.title, caption: issue.message,
+                                         captionColor: issue.warning ? Theme.orange : SettingsDesign.helpColor, alignmentID: "mail.issue." + issue.id)
                     } control: {
                         if let title = issue.actionTitle {
                             Button(action: issue.action) {
@@ -1219,18 +1014,13 @@ struct MailAccountFormContent: View {
     private var fields: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsDesignRow(tr("Почта", "Provider")) {
-                Picker(tr("Почта", "Provider"), selection: $provider) {
-                    Text("Gmail").tag(MailAccount.Provider.gmail)
-                    Text(tr("Яндекс", "Yandex")).tag(MailAccount.Provider.yandex)
-                    Text("Mail.ru").tag(MailAccount.Provider.mailru)
-                    Text(tr("Другой (IMAP)", "Other (IMAP)")).tag(MailAccount.Provider.custom)
-                }
-                .labelsHidden().fixedSize().frame(width: SettingsDesign.controlColumnWidth, alignment: .trailing)
+                GlassPicker(title: tr("Почта", "Provider"), selection: $provider,
+                            options: [(.gmail, "Gmail"), (.yandex, tr("Яндекс", "Yandex")), (.mailru, "Mail.ru"), (.custom, tr("Другой (IMAP)", "Other (IMAP)"))])
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text(tr("Адрес", "Address")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                     .recordSettingsAlignment(.rowTitle, id: "mail.entry.email.label")
-                TextField(tr("Адрес", "Address"), text: $email, prompt: Text("name@example.com"))
+                TextField(tr("Адрес", "Address"), text: $email, prompt: Text("name@example.com")).glassField()
                     .accessibilityLabel(tr("Адрес", "Address"))
                     .frame(minWidth: 0, maxWidth: .infinity).focused($addressFocused)
                     .recordSettingsAlignment(.control, id: "mail.entry.email.field")
@@ -1239,7 +1029,7 @@ struct MailAccountFormContent: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(tr("Пароль приложения", "App password")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                     .recordSettingsAlignment(.rowTitle, id: "mail.entry.password.label")
-                SecureField(tr("Пароль приложения", "App password"), text: $password)
+                SecureField(tr("Пароль приложения", "App password"), text: $password).glassField()
                     .accessibilityLabel(tr("Пароль приложения", "App password"))
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .recordSettingsAlignment(.control, id: "mail.entry.password.field")
@@ -1249,7 +1039,7 @@ struct MailAccountFormContent: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(tr("IMAP-сервер", "IMAP server")).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                         .recordSettingsAlignment(.rowTitle, id: "mail.entry.host.label")
-                    TextField(tr("IMAP-сервер", "IMAP server"), text: $host, prompt: Text("imap.example.com"))
+                    TextField(tr("IMAP-сервер", "IMAP server"), text: $host, prompt: Text("imap.example.com")).glassField()
                         .accessibilityLabel(tr("IMAP-сервер", "IMAP server"))
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .recordSettingsAlignment(.control, id: "mail.entry.host.field")
@@ -1259,11 +1049,11 @@ struct MailAccountFormContent: View {
             Text(helpText).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                 .fixedSize(horizontal: false, vertical: true)
             if let url = MailAccount.preset(provider, email: "").appPasswordHelp {
-                Link(tr("Получить пароль приложения", "Get an app password"), destination: url).font(SettingsDesign.help)
+                Link(tr("Получить пароль приложения", "Get an app password"), destination: url).font(SettingsDesign.help).tint(SettingsDesign.accent)
             }
             if let error {
                 SettingsRowLabel(title: tr("Не удалось подключиться", "Connection failed"), caption: error,
-                                 captionColor: .red, alignmentID: "mail.entry.error")
+                                 captionColor: Theme.red, alignmentID: "mail.entry.error")
             }
         }
         .controlSize(.small).disabled(busy)
@@ -1277,7 +1067,7 @@ struct MailAccountFormContent: View {
                 Spacer(minLength: 8)
                 Button(tr("Отмена", "Cancel"), action: cancel).keyboardShortcut(.cancelAction).disabled(busy)
                 Button(busy ? tr("Проверяю…", "Checking…") : tr("Добавить", "Add"), action: submit)
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(SilverButtonStyle()).keyboardShortcut(.defaultAction)
                     .disabled(busy || email.trimmed.isEmpty || password.isEmpty || (provider == .custom && host.trimmed.isEmpty))
             }
             .controlSize(.small)
@@ -1322,35 +1112,25 @@ struct MailConnectionSettingsContent: View {
     @Binding var fromApple: Bool
     @Binding var launchApple: Bool
     @Binding var fromCache: Bool
-    var cacheStatusText = ""
-    var cacheStatusColor: Color = .secondary
     var openAccounts: () -> Void = {}
     var body: some View {
         Group {
-            SettingsDesignRow(tr("Приложение «Почта»", "Mail app"),
-                              caption: tr("Использовать ящики macOS", "Use macOS mail accounts")) {
+            SettingsDesignRow(tr("Ящики из «Почты» macOS", "Accounts from macOS Mail"),
+                              caption: tr("Пароли вводить не нужно", "No passwords needed")) {
                 Toggle(tr("Письма из приложения «Почта»", "Use the Mail app"), isOn: $fromApple).labelsHidden()
             }
             if fromApple {
-                SettingsDesignRow(tr("Запускать «Почту» в фоне", "Launch Mail in the background")) {
-                    Toggle(tr("Запускать «Почту» в фоне", "Launch Mail in the background"), isOn: $launchApple).labelsHidden()
+                SettingsDesignRow(tr("Открывать «Почту» вместе с Кладовкой", "Open Mail together with Kladovka"),
+                                  caption: tr("Скрыто и один раз: закроешь — больше не откроется", "Hidden and only once: if you quit it, it stays closed")) {
+                    Toggle(tr("Открывать «Почту» вместе с Кладовкой", "Open Mail together with Kladovka"), isOn: $launchApple).labelsHidden()
                 }
                 SettingsDesignRow(tr("Ящики macOS", "macOS accounts")) {
                     Button(tr("Открыть…", "Open…"), action: openAccounts)
                 }
             }
-            SettingsDesignRow(tr("Уведомления «Почты»", "Mail notifications"),
-                              caption: tr("Читать из системного кэша", "Read from the system cache")) {
-                Toggle(tr("Читать уведомления «Почты»", "Read Mail notifications"), isOn: $fromCache).labelsHidden()
-            }
-            if fromCache {
-                SettingsDesignRow(tr("Доступ к уведомлениям", "Notification access")) {
-                    Text(cacheStatusText).font(SettingsDesign.help).foregroundStyle(cacheStatusColor)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: SettingsDesign.controlColumnWidth, alignment: .trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(cacheStatusText)
-                }
+            SettingsDesignRow(tr("Письма сразу, как их заметит macOS", "Emails as soon as macOS sees them"),
+                              caption: tr("Из уведомлений «Почты». Нужен полный доступ к диску", "From Mail notifications. Needs Full Disk Access")) {
+                Toggle(tr("Письма сразу, как их заметит macOS", "Emails as soon as macOS sees them"), isOn: $fromCache).labelsHidden()
             }
             SettingsDesignDisclosure(tr("О подключении и доступе", "About accounts and access"), divider: false) {
                 Text(tr("macOS «Почта» входит в ящики сама; Кладовка читает отправителя и тему новых писем. Уведомления читаются из копии системной базы, без изменения оригинала. Для этого нужен полный доступ к диску.",
@@ -1376,24 +1156,30 @@ final class MailEntryDraft: ObservableObject {
 struct MailSettings: View {
     @ObservedObject var mail: MailService
     @ObservedObject var cache: MailNotificationCache
-    @AppStorage(Prefs.mailFromCache) private var fromCache = true
+    @ObservedObject var pause: MailPause
+    @AppStorage(Prefs.mailFromCache) private var fromCache = false
     @AppStorage(Prefs.mailEnabled) private var enabled = true
     @AppStorage(Prefs.mailNotify) private var notify = true
     @AppStorage(Prefs.mailBadge) private var badge = "dot"
     @AppStorage(Prefs.mailFromApple) private var fromApple = false
-    @AppStorage(Prefs.mailLaunchApple) private var launchApple = true
+    @AppStorage(Prefs.mailLaunchApple) private var launchApple = false
     @ObservedObject var draft: MailEntryDraft
 
     var body: some View {
         MailAccountsContent(enabled: $enabled, notify: $notify, badge: $badge, accounts: summaries, issues: issues,
-                            entry: accountEntry, add: { draft.adding = true }, remove: remove, check: { Task { await mail.checkAll() } }) {
+                            entry: accountEntry, pause: pauseTitle, resume: { pause.resume() }, add: { draft.adding = true }, remove: remove, check: { Task { await mail.checkNow() } }) {
             MailConnectionSettingsContent(fromApple: $fromApple, launchApple: $launchApple, fromCache: $fromCache,
-                                          cacheStatusText: cacheStatus.text, cacheStatusColor: cacheStatus.color,
                                           openAccounts: { CalendarService.openInternetAccounts() })
                 .onChange(of: fromApple) { _ in Task { await mail.checkAll() } }
-                .onChange(of: fromCache) { _ in cache.check() }
-
+                .onChange(of: launchApple) { on in if on { Task { await mail.checkNow() } } }
+                .onChange(of: fromCache) { _ in Task { await cache.check() } }
         }
+        .onChange(of: enabled) { _ in Task { await cache.check(); await mail.checkAll() } }
+    }
+
+    private var pauseTitle: String? {
+        guard enabled, notify, pause.isActive, let until = pause.until else { return nil }
+        return MailPause.title(until: until)
     }
 
     private var accountEntry: AnyView? {
@@ -1416,33 +1202,31 @@ struct MailSettings: View {
     }
     private var issues: [MailSettingsIssue] {
         var result: [MailSettingsIssue] = []
+        guard enabled else { return [] }
         if fromApple, let error = mail.appleError {
-            let denied: Bool
-            if case .denied = error { denied = true } else { denied = false }
-            result.append(MailSettingsIssue(id: "apple", message: error.text,
-                                            actionTitle: denied ? tr("Разрешить управление «Почтой»…", "Allow Mail control…") : tr("Учётные записи macOS…", "macOS accounts…"),
-                                            action: { if denied { AppleMail.openAutomationPrivacy() } else { CalendarService.openInternetAccounts() } }))
+            switch error {
+            case .denied:
+                result.append(MailSettingsIssue(id: "apple", message: tr("macOS не разрешает читать письма в «Почте»", "macOS doesn't allow reading emails in Mail"),
+                                                actionTitle: tr("Разрешить…", "Allow…"), action: { AppleMail.openAutomationPrivacy() }))
+            case .closed:
+                result.append(MailSettingsIssue(id: "apple", title: tr("«Почта» закрыта", "Mail is closed"), message: tr("Новые письма появятся, когда она откроется", "New emails will appear once it is open"),
+                                                warning: false, actionTitle: tr("Открыть", "Open"), action: { AppleMail.openApp() }))
+            case .failed(let message):
+                result.append(MailSettingsIssue(id: "apple", title: tr("«Почта» не отвечает", "Mail doesn't respond"), message: message,
+                                                actionTitle: tr("Учётные записи…", "Accounts…"), action: { CalendarService.openInternetAccounts() }))
+            }
         }
         if fromCache {
             switch cache.access {
             case .denied:
-                result.append(MailSettingsIssue(id: "cache", message: tr("Нет доступа к уведомлениям «Почты».", "No access to Mail notifications."),
-                                               actionTitle: tr("Открыть доступ к диску…", "Open disk access…"), action: { NotificationCache.openPrivacy() }))
+                result.append(MailSettingsIssue(id: "cache", message: tr("Включи Кладовку в списке «Полный доступ к диску»", "Turn on Kladovka in the Full Disk Access list"),
+                                               actionTitle: tr("Открыть список…", "Open the list…"), action: { NotificationCache.openPrivacy() }))
             case .error(let message):
-                result.append(MailSettingsIssue(id: "cache", message: message,
-                                               actionTitle: tr("Открыть доступ к диску…", "Open disk access…"), action: { NotificationCache.openPrivacy() }))
+                result.append(MailSettingsIssue(id: "cache", title: tr("Уведомления не читаются", "Notifications can't be read"), message: message))
             default: break
             }
         }
         return result
-    }
-    private var cacheStatus: (text: String, color: Color) {
-        switch cache.access {
-        case .unknown: return (tr("Проверяю…", "Checking…"), .secondary)
-        case .ok: return (tr("Доступ есть", "Access granted"), .secondary)
-        case .denied: return (tr("Нет доступа", "No access"), .orange)
-        case .error(let message): return (message, .orange)
-        }
     }
     private func statusText(_ account: MailAccount) -> String {
         guard let status = mail.status[account.id] else { return account.name + " · " + tr("Проверяю…", "Checking…") }
@@ -1481,74 +1265,77 @@ struct MailSettings: View {
 /// Выбор сочетания клавиш: переключатель, текущее значение и запись нового —
 /// «Изменить», затем нажать желаемое сочетание (Esc — отмена).
 struct HotkeySettings: View {
-    enum Command { case expand, notes, tools }
+    private let command: HotkeyCommand
     @AppStorage private var enabled: Bool
     @AppStorage private var mods: Int
     @AppStorage private var code: Int
     @AppStorage private var name: String
-
-    init(_ command: Command = .expand) {
-        let keys: (enabled: String, mods: String, code: String, name: String, key: Int, label: String)
-        switch command {
-        case .expand: keys = (Prefs.hotkeyEnabled, Prefs.hotkeyMods, Prefs.hotkeyCode, Prefs.hotkeyName, 40, "⇧⌥K")
-        case .notes: keys = (Prefs.quickHotkeyEnabled, Prefs.quickHotkeyMods, Prefs.quickHotkeyCode, Prefs.quickHotkeyName, 45, "⇧⌥N")
-        case .tools: keys = (Prefs.toolsHotkeyEnabled, Prefs.toolsHotkeyMods, Prefs.toolsHotkeyCode, Prefs.toolsHotkeyName, 8, "⇧⌥C")
-        }
-        _enabled = AppStorage(wrappedValue: true, keys.enabled)
-        _mods = AppStorage(wrappedValue: 655_360, keys.mods)
-        _code = AppStorage(wrappedValue: keys.key, keys.code)
-        _name = AppStorage(wrappedValue: keys.label, keys.name)
-    }
-
+    @ObservedObject private var status = HotkeyStatus.shared
     @StateObject private var recording = Box(false)
+    @StateObject private var problem = Box<String?>(nil)
     @StateObject private var monitor = HotkeyRecorderMonitor()
 
-    var body: some View {
-        HStack(spacing: 8) {
-            Button { recording.value.toggle() } label: {
-                HStack(spacing: 6) {
-                    Text(recording.value ? tr("Нажми клавиши", "Press keys…") : name)
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(recording.value ? Color.orange : Color.primary)
-                        .lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    Image(systemName: recording.value ? "xmark" : "pencil")
-                        .font(.system(size: 10, weight: .medium))
-                }
-                .frame(maxWidth: .infinity, minHeight: 16)
-            }
-            .buttonStyle(.bordered).controlSize(.small)
-            .help(recording.value ? tr("Отменить запись сочетания", "Cancel shortcut recording") : tr("Изменить горячую клавишу", "Change keyboard shortcut"))
-            .accessibilityLabel(recording.value ? tr("Отменить запись сочетания", "Cancel shortcut recording") : tr("Изменить горячую клавишу", "Change keyboard shortcut"))
-            .accessibilityValue(recording.value ? tr("Ожидаю сочетание", "Waiting for a shortcut") : name)
-            Toggle(tr("Горячая клавиша включена", "Keyboard shortcut enabled"), isOn: $enabled)
-                .labelsHidden().fixedSize()
+    init(_ command: HotkeyCommand = .expand) {
+        self.command = command
+        _enabled = AppStorage(wrappedValue: true, command.keys.enabled)
+        _mods = AppStorage(wrappedValue: 0, command.keys.mods)
+        _code = AppStorage(wrappedValue: 0, command.keys.code)
+        _name = AppStorage(wrappedValue: "", command.keys.name)
+    }
+
+    private var message: String? {
+        if let problem = problem.value { return problem }
+        guard !recording.value, enabled else { return nil }
+        if status.refused.contains(command) { return tr("Сочетание держит другая программа", "Another app holds this shortcut") }
+        if let other = HotkeyCommand.assigned().first(where: { $0.value == Shortcut(code: code, mods: mods) && $0.key != command })?.key {
+            return tr("Уже занято: \(other.title)", "Already used: \(other.title)")
         }
-        .frame(width: SettingsDesign.controlColumnWidth)
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 8) {
+                Button { recording.value.toggle(); problem.value = nil } label: {
+                    HStack(spacing: 6) {
+                        Text(recording.value ? tr("Нажми клавиши", "Press keys…") : name)
+                            .foregroundStyle(recording.value ? Theme.orange : Theme.text)
+                            .lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 0)
+                        Image(systemName: recording.value ? "xmark" : "pencil")
+                            .font(.system(size: TextSize.mini, weight: .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(GlassButtonStyle())
+                .help(recording.value ? tr("Отменить запись сочетания", "Cancel shortcut recording") : tr("Изменить горячую клавишу", "Change keyboard shortcut"))
+                .accessibilityLabel(recording.value ? tr("Отменить запись сочетания", "Cancel shortcut recording") : tr("Изменить горячую клавишу", "Change keyboard shortcut"))
+                .accessibilityValue(recording.value ? tr("Ожидаю сочетание", "Waiting for a shortcut") : name)
+                Toggle(tr("Горячая клавиша включена", "Keyboard shortcut enabled"), isOn: $enabled)
+                    .labelsHidden().fixedSize()
+            }
+            if let message {
+                Text(message).font(SettingsDesign.help).foregroundStyle(Theme.orange)
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(width: SettingsDesign.controlColumnWidth, alignment: .trailing)
         .onAppear {
             monitor.start { event in
                 guard recording.value else { return event }
-                if event.keyCode == 53 { recording.value = false; return nil }   // Esc — отмена
-                let m = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).rawValue
-                guard m != 0, let ch = event.charactersIgnoringModifiers?.uppercased(), !ch.isEmpty else { return nil }
-                mods = Int(m)
-                code = Int(event.keyCode)
-                name = Self.printed(flags: m, ch: ch)
+                let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53, flags.isEmpty { recording.value = false; problem.value = nil; return nil }   // Esc — отмена
+                let new = Shortcut(code: Int(event.keyCode), mods: Int(flags.rawValue))
+                problem.value = new.problem(for: command)
+                guard problem.value == nil else { return nil }
+                mods = new.mods
+                code = new.code
+                name = new.name
                 recording.value = false
                 return nil
             }
         }
         .onDisappear { monitor.stop() }
-    }
-
-    /// 658_304 (⌃⌥) + "K" → «⌃⌥K»
-    private static func printed(flags: UInt, ch: String) -> String {
-        var s = ""
-        if flags & UInt(NSEvent.ModifierFlags.control.rawValue) != 0 { s += "⌃" }
-        if flags & UInt(NSEvent.ModifierFlags.option.rawValue) != 0 { s += "⌥" }
-        if flags & UInt(NSEvent.ModifierFlags.shift.rawValue) != 0 { s += "⇧" }
-        if flags & UInt(NSEvent.ModifierFlags.command.rawValue) != 0 { s += "⌘" }
-        return s + ch
     }
 }
 

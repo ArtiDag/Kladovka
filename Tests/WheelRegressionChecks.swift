@@ -265,7 +265,7 @@ enum WheelRegressionChecks {
                                    "Every assignment stays unique and reachable")
             }
         }
-        let suite = "app.notchhub.wheel-checks." + UUID().uuidString
+        let suite = TestSettings.suite("app.notchhub.wheel-checks." + UUID().uuidString)
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
         swapped.save(store)

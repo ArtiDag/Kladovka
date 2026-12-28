@@ -96,6 +96,15 @@ final class TranslatorModel: ObservableObject {
     @Published private(set) var home: String { didSet { defaults.set(home, forKey: "translatorHome") } }
     @Published private(set) var other: String { didSet { defaults.set(other, forKey: "translatorOther") } }
     private let defaults: UserDefaults
+    /// Языки человека: в меню стоят первыми.
+    let own: [String]
+
+    /// Пока человек не выбрал сам: язык системы и английский. Если система на английском — второй язык из её списка.
+    nonisolated static func defaultPair(_ preferred: [String] = Locale.preferredLanguages) -> [String] {
+        let codes = preferred.compactMap { Locale(identifier: $0).language.languageCode?.identifier }.filter(common.contains)
+        let home = codes.first ?? "en"
+        return [home, home == "en" ? codes.first { $0 != home } ?? "es" : "en"]
+    }
 
     /// nil — снова определять самим.
     func choose(source: String?) {
@@ -118,11 +127,13 @@ final class TranslatorModel: ObservableObject {
     private let delay: UInt64
     private let readiness: (TranslationDirection) async -> Readiness
 
-    init(delay: UInt64 = 350_000_000, defaults: UserDefaults = .standard, readiness: ((TranslationDirection) async -> Readiness)? = nil) {
+    init(delay: UInt64 = 350_000_000, defaults: UserDefaults = .standard, preferred: [String] = Locale.preferredLanguages, readiness: ((TranslationDirection) async -> Readiness)? = nil) {
         self.delay = delay
         self.defaults = defaults
-        let a = defaults.string(forKey: "translatorHome") ?? "ru", b = defaults.string(forKey: "translatorOther") ?? "en"
-        home = a; other = a == b ? (a == "en" ? "ru" : "en") : b
+        let pair = Self.defaultPair(preferred)
+        own = pair
+        let a = defaults.string(forKey: "translatorHome") ?? pair[0], b = defaults.string(forKey: "translatorOther") ?? pair[1]
+        home = a; other = a == b ? pair.first { $0 != a } ?? "en" : b
         self.readiness = readiness ?? { direction in
             guard #available(macOS 15.0, *) else { return .unsupported }
             switch await LanguageAvailability().status(from: Locale.Language(identifier: direction.source),
@@ -135,7 +146,7 @@ final class TranslatorModel: ObservableObject {
         guard readiness == nil, #available(macOS 15.0, *) else { return }
         Task { [weak self] in
             let codes = Set(await LanguageAvailability().supportedLanguages.compactMap { $0.languageCode?.identifier })
-            if let self, codes.count > 1 { self.languages = ["ru", "en"].filter(codes.contains) + codes.subtracting(["ru", "en"]) }
+            if let self, codes.count > 1 { self.languages = pair.filter(codes.contains) + codes.subtracting(pair) }
         }
     }
 

@@ -10,7 +10,7 @@ for source in Sources/NotchHub/*.swift; do
   [[ "$source" == "Sources/NotchHub/App.swift" ]] || sources+=("$source")
 done
 if ! swiftc -target "$(uname -m)-apple-macos13.0" -module-cache-path "$PWD/.build/module-cache/quick" -parse-as-library "${sources[@]}" \
-  Tests/QuickInputChecks.swift Tests/QuickInputUIChecks.swift -o "$work/quick" 2>"$work/compiler.log"; then
+  Tests/TestSettings.swift Tests/QuickInputChecks.swift Tests/QuickInputUIChecks.swift Tests/ReminderPhrases.swift -o "$work/quick" 2>"$work/compiler.log"; then
   grep -A3 'error' "$work/compiler.log"
   exit 1
 fi
@@ -27,9 +27,11 @@ if say -v '?' | grep -q '^Milena'; then
   python3 -c 'import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,16000,0,"NONE","")); w.writeframes(bytes(160000))' "$samples/silence.wav"
   export SPEECH_SAMPLES="$samples"
 fi
-"$work/quick" speech > "$work/speech.txt" 2>&1 & speech=$!
-"$work/quick" logic > "$work/logic.txt" 2>&1 & logic=$!
-"$work/quick" ui > "$work/ui.txt" 2>&1 & ui=$!
+# Пара языков переводчика, запятые и единицы зависят от системы; проверки рассчитаны на русскую.
+language=(-AppleLanguages "(ru, en)" -AppleLocale ru_RU)
+"$work/quick" speech "${language[@]}" > "$work/speech.txt" 2>&1 & speech=$!
+"$work/quick" logic "${language[@]}" > "$work/logic.txt" 2>&1 & logic=$!
+"$work/quick" ui "${language[@]}" > "$work/ui.txt" 2>&1 & ui=$!
 status=0
 wait $speech || status=1
 wait $logic || status=1

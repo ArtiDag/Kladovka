@@ -166,6 +166,8 @@ actor SystemRecordingBridge {
             }
         }
         let recorders = Self.captureProcesses()
+        // Без программы записи macOS кнопки «Стоп» быть не может: не обходим каждую секунду меню Пункта управления.
+        if previous == nil, recorders.isEmpty { return .absent }
         let applications = await MainActor.run {
             NSWorkspace.shared.runningApplications.filter {
                 ["com.apple.screencaptureui", "com.apple.systemuiserver", "com.apple.controlcenter"].contains($0.bundleIdentifier ?? "")
@@ -376,6 +378,7 @@ actor SystemRecordingBridge {
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.refresh() }
             }
+            timer.tolerance = 0.2   // macOS объединит пробуждение с другими
             self.timer = timer; RunLoop.main.add(timer, forMode: .common)
             refresh()
         }
@@ -569,18 +572,18 @@ actor SystemRecordingBridge {
         query.predicate = NSPredicate(format: "kMDItemIsScreenRecording == 1 AND kMDItemFSCreationDate >= %@ AND kMDItemFSCreationDate <= %@",
                                       interval.start as NSDate, interval.end as NSDate)
         files = query
-        let capture = captureID
+        let capture = captureID, id = ObjectIdentifier(query)
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, Notification.Name.NSMetadataQueryDidUpdate] {
-            fileObservers.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: .main) { [weak self, weak query] _ in
+            fileObservers.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, let query, self.files === query, self.captureID == capture else { return }
+                    guard let self, self.files.map(ObjectIdentifier.init) == id, self.captureID == capture else { return }
                     self.checkFile()
                 }
             })
         }
         guard query.start() else { stopFindingFiles(); resultState = .missing; return }
-        let timeout = DispatchWorkItem { [weak self, weak query] in Task { @MainActor in
-            guard let self, let query, self.files === query, self.captureID == capture else { return }
+        let timeout = DispatchWorkItem { [weak self] in Task { @MainActor in
+            guard let self, self.files.map(ObjectIdentifier.init) == id, self.captureID == capture else { return }
             self.stopFindingFiles()
             if self.resultState == .searching { self.resultState = .missing }
         } }

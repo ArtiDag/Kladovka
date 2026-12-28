@@ -78,7 +78,7 @@ struct ThinScrollView<Content: View>: View {
             let track = max(0, viewport - 4)
             let length = min(track, max(20, track * viewport / extent))
             let progress = min(max(offset / (extent - viewport), 0), 1)
-            Capsule().fill(.white.opacity(0.6))
+            Capsule().fill(Theme.tertiary)
                 .frame(width: horizontal ? length : 3, height: horizontal ? 3 : length)
                 .offset(x: horizontal ? 2 + progress * (track - length) : -2,
                         y: horizontal ? -2 : 2 + progress * (track - length))

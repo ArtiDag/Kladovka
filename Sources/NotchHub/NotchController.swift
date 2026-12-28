@@ -31,6 +31,14 @@ final class NotchController {
     private var alertSoundWaits = false
     private var pinned = false
     private var sessionLocked = false
+    /// Программа во весь экран на экране с чёлкой: на курсор не отзываемся, срочные карточки показываем.
+    private var quiet = false
+    private var fullscreenTimer: Timer?
+    private var appObservation: AnyCancellable?
+    private var lastFullscreenCheck = Date.distantPast
+    private let isCovered: @MainActor (NSScreen) -> Bool
+    private let cursor: @MainActor () -> NSPoint
+    private let buttons: @MainActor () -> Int
     private var normalSurfaceHidden: Bool { sessionLocked || model.captureOverlaysHidden }
     private var surfaceHidden: Bool { sessionLocked || (model.captureOverlaysHidden && !model.showsCompactRecording) }
     private var draggingFiles = false
@@ -43,8 +51,13 @@ final class NotchController {
     static let close = Animation.spring(response: 0.4, dampingFraction: 1.0)
     static let peekIn = Animation.spring(response: 0.5, dampingFraction: 0.78)
 
-    init(model: AppModel) {
+    init(model: AppModel, isCovered: @escaping @MainActor (NSScreen) -> Bool = { FullscreenCheck.isCovered($0) },
+         cursor: @escaping @MainActor () -> NSPoint = { NSEvent.mouseLocation },
+         buttons: @escaping @MainActor () -> Int = { NSEvent.pressedMouseButtons }) {
         self.model = model
+        self.isCovered = isCovered
+        self.cursor = cursor
+        self.buttons = buttons
         panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 260),
                            styleMask: [.borderless, .nonactivatingPanel],
                            backing: .buffered, defer: false)
@@ -109,19 +122,55 @@ final class NotchController {
         panel.orderFrontRegardless()
         startMonitoring()
         presentNextDeferredPeek()   // не ответили до перезапуска
+        model.mailPause.start()     // карточку уже есть кому показать
         // Reassert the overlay after macOS moves to another Space, including
         // fullscreen Spaces. A cursor already over the notch can stay still.
         spaceObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, !self.surfaceHidden else { return }
+                    guard let self else { return }
+                    self.checkFullscreen()
+                    guard !self.surfaceHidden else { return }
                     self.reposition()
                     self.panel.orderFrontRegardless()
                     if NSEvent.pressedMouseButtons == 0 { self.mouseMoved(dragging: false) }
                 }
             }
+        appObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in Task { @MainActor in self?.checkFullscreen() } }
+        // Игра может занять экран и без смены стола или программы.
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkFullscreen() } }
+        timer.tolerance = 1
+        fullscreenTimer = timer; RunLoop.main.add(timer, forMode: .common)
+        checkFullscreen()
     }
+
+    /// Во весь экран чёлка не раскрывается от курсора и пропускает клики. Напоминания, встречи и таймер
+    /// появляются сразу, остальные карточки ждут.
+    func checkFullscreen() {
+        lastFullscreenCheck = Date()
+        guard !sessionLocked else { return }
+        let covered = Prefs.bool(Prefs.quietInFullscreen) && (screen.map(isCovered) ?? false)
+        guard covered != quiet else { return }
+        quiet = covered
+        if covered {
+            expandWork?.cancel(); expandWork = nil
+            alertHoverWork?.cancel(); alertHoverWork = nil
+            // Панель закрываем, если ею сейчас не пользуются.
+            if model.isExpanded, !isTyping, !draggingFiles, !expandedRect().contains(cursor()) { setExpanded(false, pinned: false) }
+            if let peek = model.peek, peek.alertID == nil, !DeferredPeekQueue.isUrgent(peek.style) {
+                model.deferredPeeks.append(peek)
+                hidePeek()
+            }
+        } else {
+            presentNextDeferredPeek()
+        }
+        updateMouseThrough()
+    }
+
+    /// Игре сочетания нужнее.
+    var ignoresShortcuts: Bool { quiet && !model.isExpanded && FullscreenCheck.gameInFront }
 
     func setSessionLocked(_ locked: Bool) {
         sessionLocked = locked
@@ -180,7 +229,7 @@ final class NotchController {
     /// Окно ловит мышь только над видимой формой — остальное (строка меню и т.п.) работает как обычно.
     private func updateMouseThrough() {
         guard !surfaceHidden else { panel.ignoresMouseEvents = true; return }
-        let mouse = NSEvent.mouseLocation
+        let mouse = cursor()
         if model.showsCompactRecording {
             let size = model.size(for: .collapsed)
             let core = rect(for: size)
@@ -188,6 +237,7 @@ final class NotchController {
             panel.ignoresMouseEvents = !RecordingControlsLayout(coreSize: size).containsStop(local)
             return
         }
+        if quiet, model.mode == .collapsed { panel.ignoresMouseEvents = true; return }
         let core = visibleRect()
         var inside = core.insetBy(dx: -2, dy: -2).contains(mouse)
         if model.mode == .collapsed {
@@ -246,11 +296,15 @@ final class NotchController {
 
     func present(_ p: Peek) {
         guard !model.presentationActive else { return }
-        if model.recording.isRecording {
+        if model.recording.isRecording || quiet && !DeferredPeekQueue.isUrgent(p.style) {
             model.deferredPeeks.append(p)
             return
         }
-        if model.isExpanded, !model.recording.isPreparingCapture, DeferredPeekQueue.waitsForCollapse(p.style) {
+        if p.waits, sessionLocked {   // и звук тоже — после входа
+            model.deferredPeeks.append(p)
+            return
+        }
+        if model.isExpanded, !model.recording.isPreparingCapture, p.waits || DeferredPeekQueue.waitsForCollapse(p.style) {
             // Звук — сразу, карточка — после сворачивания и уже без повторного звука.
             if let s = p.sound, Prefs.bool(Prefs.notifySound) { NSSound(named: s)?.play() }
             var waiting = p
@@ -316,7 +370,7 @@ final class NotchController {
             Task { @MainActor in
                 guard let self else { return }
                 self.alertHoverWork = nil
-                if over(NSEvent.mouseLocation) { self.showAlert(after: 1.5) }
+                if over(self.cursor()) { self.showAlert(after: 1.5) }
             }
         }
         alertHoverWork = w
@@ -336,7 +390,7 @@ final class NotchController {
             Task { @MainActor in
                 guard let self else { return }
                 // Пока курсор на уведомлении — не прячем.
-                if self.model.peek != nil, self.visibleRect().contains(NSEvent.mouseLocation) {
+                if self.model.peek != nil, self.visibleRect().contains(self.cursor()) {
                     self.schedulePeekHide(after: 1.5)
                 } else {
                     if let id = self.model.peek?.alertID, !Prefs.bool(Prefs.keepAlerts) { self.model.alerts.expire(id) }
@@ -360,7 +414,7 @@ final class NotchController {
     private func presentNextDeferredPeek(anyAlert: Bool = false) {
         guard !model.isExpanded, model.peek == nil else { return }
         if anyAlert || model.alerts.hasUnshown, showAlert(after: 20) { return }
-        guard !model.recording.isRecording, !surfaceHidden, let next = model.deferredPeeks.next() else { return }
+        guard !model.recording.isRecording, !surfaceHidden, let next = model.deferredPeeks.next(urgentOnly: quiet) else { return }
         present(next)
     }
 
@@ -373,7 +427,7 @@ final class NotchController {
         let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: kinds, handler: move) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: kinds, handler: { e in move(e); return e }) { monitors.append(m) }
-        let key: (NSEvent) -> Void = { [weak self] e in Task { @MainActor in self?.hotkeyDown(e) } }
+        let key: (NSEvent) -> Void = { [weak self] e in Task { @MainActor in self?.screenshotKeyDown(e) } }
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown], handler: key) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { e in key(e); return e }) { monitors.append(m) }
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
@@ -407,8 +461,8 @@ final class NotchController {
         }) { monitors.append(m) }
     }
 
-    /// Горячая клавиша раскрытия (по умолчанию ⇧⌥K, меняется в Настройках → Общее).
-    private func hotkeyDown(_ e: NSEvent) {
+    /// Системные снимки: рамка ⇧⌘4, запись ⇧⌘5, отмена Esc, окно по пробелу.
+    private func screenshotKeyDown(_ e: NSEvent) {
         guard !sessionLocked, !e.isARepeat else { return }
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
         if mods == [.command, .shift] {
@@ -422,10 +476,12 @@ final class NotchController {
             if e.keyCode == 53 { model.screenshots.cancelSelection() }
             if e.keyCode == 49 { model.screenshots.toggleWindowSelection() }
         }
-        guard !normalSurfaceHidden, Prefs.bool(Prefs.hotkeyEnabled) else { return }
-        guard Int(mods.rawValue) == UserDefaults.standard.integer(forKey: Prefs.hotkeyMods),
-              e.keyCode == UInt16(clamping: UserDefaults.standard.integer(forKey: Prefs.hotkeyCode)) else { return }
-        if model.isExpanded { setExpanded(false, pinned: false) } else { setExpanded(true, pinned: true) }
+    }
+
+    /// Сочетание «Развернуть чёлку» из любой программы.
+    func hotkeyPressed() {
+        guard !sessionLocked, !model.captureOverlaysHidden else { return }
+        setExpanded(!model.isExpanded, pinned: !model.isExpanded)
     }
 
     private func mouseUp(at point: CGPoint, copiesToClipboard: Bool) {
@@ -439,10 +495,12 @@ final class NotchController {
     }
     private func expandedRect() -> NSRect { rect(for: model.size(for: .expanded)).insetBy(dx: -12, dy: -12) }
 
-    private func mouseMoved(dragging: Bool) {
+    func mouseMoved(dragging: Bool) {
+        // У самой чёлки решаем по свежим данным, а не по прошлой проверке.
+        if !model.isExpanded, hotRect().insetBy(dx: -40, dy: -30).contains(cursor()), Date().timeIntervalSince(lastFullscreenCheck) > 0.5 { checkFullscreen() }
         guard !surfaceHidden else { return }
         if model.showsCompactRecording { updateMouseThrough(); return }
-        let p = NSEvent.mouseLocation
+        let p = cursor()
         if model.isShelfDragInProgress {
             draggingFiles = false
             expandWork?.cancel(); expandWork = nil
@@ -470,8 +528,9 @@ final class NotchController {
             }
             return
         }
+        guard !quiet else { expandWork?.cancel(); expandWork = nil; return }
         hoverAlert(p)
-        guard Prefs.bool(Prefs.expandOnHover), !dragging, NSEvent.pressedMouseButtons == 0, !model.recording.isRecording else {
+        guard Prefs.bool(Prefs.expandOnHover), !dragging, buttons() == 0, !model.recording.isRecording else {
             expandWork?.cancel(); expandWork = nil
             return
         }
@@ -482,9 +541,9 @@ final class NotchController {
                 Task { @MainActor in
                     guard let self else { return }
                     self.expandWork = nil
-                    guard !self.surfaceHidden, !self.model.isExpanded, !self.model.recording.isRecording,
-                          Prefs.bool(Prefs.expandOnHover), NSEvent.pressedMouseButtons == 0,
-                          self.hotRect().contains(NSEvent.mouseLocation) else { return }
+                    guard !self.surfaceHidden, !self.quiet, !self.model.isExpanded, !self.model.recording.isRecording,
+                          Prefs.bool(Prefs.expandOnHover), self.buttons() == 0,
+                          self.hotRect().contains(self.cursor()) else { return }
                     self.setExpanded(true, pinned: false)
                 }
             }

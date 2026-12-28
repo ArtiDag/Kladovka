@@ -29,8 +29,8 @@ enum PanelNavigationItem: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: return tr("Главная", "Home")
-        case .shelf: return tr("Файлы", "Files")
-        case .monitor: return tr("Система", "System")
+        case .shelf: return tr("Полка", "Shelf")
+        case .monitor: return tr("Монитор", "Monitor")
         case .calendar: return tr("Календарь", "Calendar")
         case .notes: return tr("Заметки", "Notes")
         case .quick: return tr("Инструменты", "Tools")
@@ -130,7 +130,7 @@ struct ExpandedHeader: View {
     }
     private var actions: [PanelNavigationItem] {
         preferences.actions.filter { item in
-            if item == .mail && model.mail.allAccounts.isEmpty { return false }
+            if item == .mail && !MailButton.isNeeded(model.mail) { return false }
             return !preferences.hidden.contains(item)
                 || (item == .awake && model.stayAwake.isActive)
                 || (item == .timer && model.timer.isRunning)
@@ -184,7 +184,7 @@ struct ExpandedHeader: View {
             .environment(\.panelHeaderSlotWidth, slot)
             .frame(height: geometry.size.height)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 19)   // рисунок крайнего значка встаёт на линию содержимого
         .contentShape(Rectangle())
         .contextMenu { panelMenu }
         .onChange(of: preferences.hidden) { hidden in
@@ -196,7 +196,7 @@ struct ExpandedHeader: View {
 
     @ViewBuilder private func utility(_ item: PanelNavigationItem, slot: CGFloat) -> some View {
         switch item {
-        case .mail: MailButton(mail: model.mail).frame(width: slot)
+        case .mail: MailButton(model: model, mail: model.mail, pause: model.mailPause).frame(width: slot)
         case .awake: HeaderStayAwake(service: model.stayAwake).frame(width: slot)
         case .timer:
             HeaderTimer(timer: model.timer)
@@ -228,6 +228,8 @@ final class PanelCustomizationWindow {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 456, height: 590),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = SettingsDesign.windowNSColor
             window.contentView = NSHostingView(rootView: PanelNavigationEditor { [weak self] in self?.window?.close() })
             window.center()
             self.window = window
@@ -249,23 +251,23 @@ private struct PanelNavigationEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(tr("Расположи элементы как удобно", "Arrange the panel your way"))
-                        .font(.headline)
+                        .font(SettingsDesign.title)
                     Text(tr("Перетаскивай строки внутри группы или используй стрелки. Выключатель скрывает значок; изменения сохраняются сразу.",
                             "Drag rows within each group or use the arrows. Turn a switch off to hide its icon. Changes save immediately."))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(SettingsDesign.help).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true)
                     group(tr("Разделы слева", "Sections on the left"), items: preferences.tabs)
                     group(tr("Действия справа", "Actions on the right"), items: preferences.actions)
                     Text(tr("Главная и настройки всегда доступны. Активные таймер, режим «Не выключать экран» и кнопка остановки записи остаются видимыми.",
                             "Home and Settings are always available. A running timer, active Keep Display Awake, and the recording stop button stay visible."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(SettingsDesign.help).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.trailing, 2)
             }
             .scrollIndicators(.visible)
             HStack {
-                Button(tr("Сбросить порядок и видимость", "Reset order and visibility")) { preferences.reset() }
+                Button(tr("Сбросить порядок и видимость", "Reset order and visibility")) { preferences.reset() }.buttonStyle(GlassButtonStyle())
                 Spacer()
-                Button(tr("Готово", "Done"), action: close).keyboardShortcut(.defaultAction)
+                Button(tr("Готово", "Done"), action: close).buttonStyle(SilverButtonStyle()).keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
@@ -276,7 +278,7 @@ private struct PanelNavigationEditor: View {
 
     private func group(_ title: String, items: [PanelNavigationItem]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline.weight(.semibold))
+            Text(title).font(.system(size: TextSize.body, weight: .semibold))
             VStack(spacing: 1) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     PanelNavigationEditorRow(item: item,
@@ -289,7 +291,7 @@ private struct PanelNavigationEditor: View {
                         drop: { source in preferences.move(source, to: item) })
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+            .background(RoundedRectangle(cornerRadius: Radius.medium).fill(Color.primary.opacity(0.04)))
         }
     }
 }
@@ -309,19 +311,19 @@ private struct PanelNavigationEditorRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
-            Image(systemName: item.symbol).frame(width: 20).accessibilityHidden(true)
+            PanelHeaderIcon(item.symbol).frame(width: 20).accessibilityHidden(true)   // тот же рисунок, что в шапке
             Text(item.title).lineLimit(1)
             Spacer(minLength: 8)
             moveButton("chevron.up", title: tr("Выше: ", "Move up: ") + item.title, enabled: canMoveUp, action: moveUp)
             moveButton("chevron.down", title: tr("Ниже: ", "Move down: ") + item.title, enabled: canMoveDown, action: moveDown)
             Toggle(item.title, isOn: Binding(get: { visible }, set: setVisible))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .labelsHidden().toggleStyle(SilverSwitch())
                 .disabled(!item.canHide)
                 .help(item.canHide ? tr("Показывать в панели", "Show in panel") : tr("Главная всегда доступна", "Home is always available"))
                 .accessibilityLabel(tr("Показывать: ", "Show: ") + item.title)
         }
         .padding(.horizontal, 10).frame(height: 36)
-        .background(RoundedRectangle(cornerRadius: 6).fill(targeted.value && dragged?.isTab == item.isTab ? Color.accentColor.opacity(0.15) : .clear))
+        .background(RoundedRectangle(cornerRadius: Radius.small).fill(targeted.value && dragged?.isTab == item.isTab ? Theme.fillStrong : .clear))
         .contentShape(Rectangle())
         .onDrag {
             dragged = item
@@ -337,7 +339,7 @@ private struct PanelNavigationEditorRow: View {
 
     private func moveButton(_ symbol: String, title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 9, weight: .semibold)).frame(width: 22, height: 24)
+            Image(systemName: symbol).font(.system(size: TextSize.mini, weight: .semibold)).frame(width: 22, height: 24)
         }
         .buttonStyle(.borderless).disabled(!enabled).help(title).accessibilityLabel(title)
     }

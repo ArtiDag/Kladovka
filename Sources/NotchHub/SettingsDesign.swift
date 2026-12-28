@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Settings hierarchy shared by the four direct pages. No custom controls or
-/// extra scroll containers: the shell continues to own scrolling and focus.
+/// Settings hierarchy shared by the four direct pages. Controls come from Controls.swift;
+/// no extra scroll containers: the shell continues to own scrolling and focus.
 enum SettingsDesign {
     static let pageInset: CGFloat = 20
     static let rowInset: CGFloat = 12
@@ -10,18 +10,18 @@ enum SettingsDesign {
     static let rowHeight: CGFloat = 36
     static let complexRowHeight: CGFloat = 40
     static let captionRowHeight: CGFloat = 52
-    static let title = Font.system(size: 13.5, weight: .semibold)
-    static let body = Font.system(size: 13)
-    static let help = Font.system(size: 12)
-    static let helpColor = Color.white.opacity(0.6)
+    static let title = Font.system(size: TextSize.regular, weight: .semibold)
+    static let body = Font.system(size: TextSize.regular)
+    static let help = Font.system(size: TextSize.body)
+    static let helpColor = Theme.tertiary
     /// Графит окна настроек (#161618) и подложка секций (#222225).
     static let windowNSColor = NSColor(srgbRed: 0x16 / 255, green: 0x16 / 255, blue: 0x18 / 255, alpha: 1)
     static let windowColor = Color(nsColor: windowNSColor)
     static let sectionColor = Color(red: 0x22 / 255, green: 0x22 / 255, blue: 0x25 / 255)
-    static let textColor = Color.white.opacity(0.92)
-    static let dividerColor = Color.white.opacity(0.08)
-    /// Акцент Кладовки: включённые тумблеры, слайдеры и выделения — синие, а не серые.
-    static let accent = Color(nsColor: .systemBlue)
+    static let textColor = Theme.text
+    static let dividerColor = Theme.fill
+    /// Слайдеры и выделения — серебряные, как всё приложение.
+    static let accent = Theme.silver
 }
 
 struct SettingsDesignSection<Content: View>: View {
@@ -40,11 +40,11 @@ struct SettingsDesignSection<Content: View>: View {
                 .padding(.horizontal, SettingsDesign.rowInset)
             VStack(alignment: .leading, spacing: 0) { content }
                 .padding(.horizontal, SettingsDesign.rowInset)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                     .fill(SettingsDesign.sectionColor))
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .toggleStyle(.switch).controlSize(.small)
+        .toggleStyle(SilverSwitch()).buttonStyle(GlassButtonStyle()).controlSize(.small)
         .tint(SettingsDesign.accent)
     }
 }
@@ -98,7 +98,7 @@ struct SettingsDesignContentRow<Label: View, Control: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
-                label
+                label.padding(.vertical, 8)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 control
@@ -138,7 +138,7 @@ struct SettingsDesignDisclosure<Content: View>: View {
                             Text(status).font(SettingsDesign.help).foregroundStyle(SettingsDesign.helpColor)
                                 .lineLimit(1).truncationMode(.middle)
                         }
-                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        Image(systemName: "chevron.right").font(.system(size: TextSize.mini, weight: .semibold))
                             .rotationEffect(.degrees(expanded.value ? 90 : 0))
                             .frame(width: 10)
                     }

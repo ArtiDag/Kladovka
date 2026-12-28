@@ -11,7 +11,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.delegate = delegate
         app.setActivationPolicy(.accessory)   // без иконки в Dock
         app.mainMenu = editMenu()
-        app.run()
+        // Установщик обновления просит закрыться сигналом. Уходим как обычно, а не обрываемся на полуслове.
+        signal(SIGTERM, SIG_IGN)
+        let quit = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        quit.setEventHandler { NSApp.terminate(nil) }
+        quit.resume()
+        withExtendedLifetime(quit) { app.run() }
     }
 
     /// Меню не видно (иконки в Dock нет), но без него в полях ввода не работают ⌘C, ⌘V, ⌘X, ⌘A и ⌘Z.
@@ -30,8 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    private let quickHotkey = GlobalHotkey(id: 1)   // заметки
-    private let toolsHotkey = GlobalHotkey(id: 2)   // калькулятор и переводчик
+    private let hotkeys = HotkeyCommand.allCases.map(GlobalHotkey.init)
     private var model: AppModel!
     private var notch: NotchController!
     private var wheel: WheelController!
@@ -54,7 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        let firstRun = Prefs.isFirstRun()
         Prefs.register()
+        NotesStore.backup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Kladovka").appendingPathComponent("notes.json")   // у каждой копии своя папка
         model = AppModel()
         model.converter.onAnchoredJob = { [weak self] job, point in
             self?.conversionWindows.track(job, at: point, reveal: AppModel.reveal)
@@ -92,20 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task.detached(priority: .utility) { Converter.loadEncoders() }
         wheel = WheelController()
         wheel.onRun = { [weak self] action, urls, point in self?.model.converter.run(action, urls, at: point) }
+        wheel.hintHidden = { [weak self] in self?.model.isExpanded == true }   // над чёлкой выбирают из зон, а не из колеса
         wheel.start()
         lockScreen.start()
         setupStatusItem()
-        quickHotkey.onPress = { [weak self] in
-            guard let self else { return }
-            if self.model.isExpanded, self.model.tab == .notes { self.notch.setExpanded(false, pinned: false) }
-            else { self.model.openQuickInput(.notes) }
-        }
-        toolsHotkey.onPress = { [weak self] in
-            guard let self else { return }
-            if self.model.isExpanded, self.model.tab == .quick { self.notch.setExpanded(false, pinned: false) }
-            else { self.model.openQuickInput() }
-        }
-        registerQuickHotkey()
+        for hotkey in hotkeys { hotkey.onPress = { [weak self] in self?.hotkeyPressed(hotkey.command) } }
+        registerHotkeys()
         UpdateChecker.shared.onNew = { [weak self] version in
             guard let self, !self.sessionLocked else { return false }
             return self.model.announceUpdate(version) { UpdateChecker.shared.openPage() }
@@ -127,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor in self?.defaultsChanged() }
         })
+        if firstRun { WelcomeWindowController.shared.show(model: model) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -138,8 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.screenshots.stop()
         model?.recording.stop()
         model?.quick.notes.stop()
-        quickHotkey.unregister()
-        toolsHotkey.unregister()
+        hotkeys.forEach { $0.unregister() }
     }
 
     private func defaultsChanged() {
@@ -150,7 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.pendingDefaults = false
                 self.updateStatusItem()   // язык мог смениться
-                self.registerQuickHotkey()
+                self.registerHotkeys()
+                self.notch.checkFullscreen()
                 self.model.objectWillChange.send()       // optional rows and panel height change together
                 self.lockScreen.refresh()
                 self.model.recording.refresh()
@@ -160,16 +160,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func registerQuickHotkey() {
-        let d = UserDefaults.standard
-        struct Keys: Hashable { let code, mods: Int }
-        func keys(_ code: String, _ mods: String) -> Keys { Keys(code: d.integer(forKey: code), mods: d.integer(forKey: mods)) }
-        // Одно сочетание на две команды: побеждает та, что раньше в списке, а первой идёт «Развернуть чёлку».
-        var taken: Set<Keys> = d.bool(forKey: Prefs.hotkeyEnabled) ? [keys(Prefs.hotkeyCode, Prefs.hotkeyMods)] : []
-        let all = [(quickHotkey, keys(Prefs.quickHotkeyCode, Prefs.quickHotkeyMods), d.bool(forKey: Prefs.quickHotkeyEnabled)),
-                   (toolsHotkey, keys(Prefs.toolsHotkeyCode, Prefs.toolsHotkeyMods), d.bool(forKey: Prefs.toolsHotkeyEnabled))]
-        for (hotkey, _, _) in all.dropFirst() { hotkey.unregister() }   // сочетания могли поменяться местами
-        for (hotkey, keys, enabled) in all { hotkey.set(code: keys.code, mods: keys.mods, enabled: enabled && taken.insert(keys).inserted) }
+    private func registerHotkeys() {
+        let wanted = HotkeyCommand.assigned()
+        for hotkey in hotkeys where hotkey.current != wanted[hotkey.command] { hotkey.unregister() }   // сочетания могли поменяться местами
+        let refused = Set(hotkeys.filter { !$0.set(wanted[$0.command]) }.map(\.command))
+        if HotkeyStatus.shared.refused != refused { HotkeyStatus.shared.refused = refused }
+    }
+
+    private func hotkeyPressed(_ command: HotkeyCommand) {
+        guard !notch.ignoresShortcuts else { return }
+        let open: PanelTab = command == .notes ? .notes : .quick
+        switch command {
+        case .expand: notch.hotkeyPressed()
+        case .notes, .tools:
+            if model.isExpanded, model.tab == open { notch.setExpanded(false, pinned: false) }
+            else if command == .notes { model.openQuickInput(.notes) }
+            else { model.openQuickInput() }
+        }
     }
 
     // MARK: Строка меню

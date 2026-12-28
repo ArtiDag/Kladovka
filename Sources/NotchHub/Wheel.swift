@@ -223,6 +223,9 @@ final class WheelController {
     private var suspended: Bool { sessionLocked || captureHidden }
     private var gesture = WheelGestureState()
     private var anchor: NSPoint?
+    private let hint = WheelHintPanel()
+    private var hintPlan = WheelHintPlan(allowed: false)
+    var hintHidden: () -> Bool = { false }
     var onRun: ((ConvertAction, [URL], NSPoint) -> Void)?
 
     init() {
@@ -295,6 +298,7 @@ final class WheelController {
         hideImmediately()
         gesture.begin()
         shortcuts = WheelShortcuts.load()
+        hintPlan = WheelHintPlan(allowed: WheelHintPlan.isAllowed())
         dragCount = NSPasteboard(name: .drag).changeCount
         timer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -309,6 +313,7 @@ final class WheelController {
         guard NSEvent.pressedMouseButtons & 1 != 0 else {
             timer?.invalidate(); timer = nil
             gesture.end()
+            hint.hide()
             hideSoon()
             return
         }
@@ -319,8 +324,10 @@ final class WheelController {
             // Hold-to-open: releasing the activation keys restores a normal file
             // drag. A later deliberate press starts a fresh model generation.
             if panel.isVisible { hideImmediately() }
+            updateHint()
             return
         }
+        hint.hide()
         let pasteboard = NSPasteboard(name: .drag)
         guard pasteboard.changeCount != dragCount, pasteboard.types?.contains(.fileURL) == true else { return }
         if panel.isVisible {
@@ -343,7 +350,20 @@ final class WheelController {
         refreshHover()
     }
 
+    /// Файл тащат без клавиш: в первые разы подсказываем, что с ним можно сделать.
+    private func updateHint() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if hintPlan.needsProbe(at: now) {
+            let pasteboard = NSPasteboard(name: .drag)
+            hintPlan.probed(at: now, files: pasteboard.changeCount != dragCount && pasteboard.types?.contains(.fileURL) == true)
+        }
+        guard hintPlan.isVisible(at: now), !hintHidden() else { hint.hide(); return }
+        hintPlan.count()
+        hint.show(keys: shortcuts.formats.label, at: NSEvent.mouseLocation)
+    }
+
     private func show(at point: NSPoint) {
+        if !Prefs.bool(Prefs.wheelUsed) { UserDefaults.standard.set(true, forKey: Prefs.wheelUsed) }
         hideWork?.cancel(); hideWork = nil
         let visible = NSScreen.screens.first(where: { $0.frame.contains(point) })?.visibleFrame
         panel.setFrame(WheelGeometry.panelFrame(around: point, in: visible), display: true)
@@ -358,6 +378,7 @@ final class WheelController {
     }
 
     private func hideImmediately() {
+        hint.hide()
         hideWork?.cancel(); hideWork = nil
         panel.orderOut(nil)
         model.cancel()

@@ -121,11 +121,6 @@ enum Cleanup {
     }
 }
 
-/// Размер на диске — в десятичных ГБ, как в Finder.
-func diskText(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-}
-
 @MainActor
 final class Cleaner: ObservableObject {
     @Published private(set) var items: [CleanItem] = []
@@ -199,26 +194,36 @@ struct CleanupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text(tr("Очистка диска", "Disk cleanup")).font(.system(size: 12, weight: .semibold))
+                Text(tr("Очистка диска", "Disk cleanup")).font(.system(size: TextSize.body, weight: .semibold))
                 Spacer()
                 Button { cleaner.scan() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    Image(systemName: "arrow.clockwise").font(.system(size: TextSize.mini, weight: .semibold)).foregroundStyle(.secondary)
                 }
                 .buttonStyle(PressStyle()).disabled(cleaner.scanning || cleaner.cleaning)
             }
             if cleaner.scanning {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(tr("Считаю, что можно убрать…", "Looking for what can go…")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(tr("Считаю, что можно убрать…", "Looking for what can go…")).font(.system(size: TextSize.small)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             } else if cleaner.items.isEmpty {
                 Text(tr("Убирать нечего — кэш программ меньше 5 МБ, старых загрузок нет.", "Nothing to clean up."))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: TextSize.small)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             } else {
                 ThinScrollView(axis: .vertical) {
-                    VStack(spacing: 1) { ForEach(cleaner.items) { row($0) } }
+                    VStack(alignment: .leading, spacing: 1) {
+                        // Сначала то, что можно убрать сейчас.
+                        ForEach(cleaner.items.filter { !$0.inUse }) { row($0) }
+                        let busy = cleaner.items.filter(\.inUse)
+                        if !busy.isEmpty {
+                            Text(tr("Сейчас открыты, закрой, чтобы очистить", "Open now, quit them to clean up"))
+                                .font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.tertiary)
+                                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
+                            ForEach(busy) { row($0) }
+                        }
+                    }
                         .padding(.bottom, 6)
                 }
             }
@@ -226,10 +231,10 @@ struct CleanupView: View {
                 ProgressView().controlSize(.small)
             }
             if let r = cleaner.result {
-                Text(r).font(.system(size: 10.5)).foregroundStyle(Theme.green)
+                Text(r).font(.system(size: TextSize.small)).foregroundStyle(Theme.green)
             } else if let t = cleaner.trash, t > 0 {
                 Text(tr("В Корзине уже \(diskText(t)) — очисти её в Finder, чтобы освободить место.", "\(diskText(t)) already in the Trash — empty it in Finder to free the space."))
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .font(.system(size: TextSize.small)).foregroundStyle(.secondary)
             }
             footer
         }
@@ -240,15 +245,15 @@ struct CleanupView: View {
         let on = cleaner.selected.contains(item.id) && !item.inUse
         return HStack(spacing: 8) {
             Image(systemName: item.inUse ? "lock.fill" : (on ? "checkmark.circle.fill" : "circle"))
-                .font(.system(size: 12))
-                .foregroundStyle(item.inUse ? Color.white.opacity(0.3) : (on ? Theme.bar : Color.white.opacity(0.45)))
+                .font(.system(size: TextSize.body))
+                .foregroundStyle(item.inUse ? Theme.disabled : (on ? Theme.silver : Theme.tertiary))
                 .frame(width: 14)
             VStack(alignment: .leading, spacing: 0) {
-                Text(item.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                Text(item.detail).font(.system(size: 9.5)).foregroundStyle(item.inUse ? Theme.orange : .secondary).lineLimit(1)
+                Text(item.title).font(.system(size: TextSize.small, weight: .medium)).lineLimit(1)
+                if !item.inUse { Text(item.detail).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
-            Text(diskText(item.size)).font(.system(size: 11)).monospacedDigit()
+            Text(diskText(item.size)).font(.system(size: TextSize.small)).monospacedDigit()
         }
         .padding(.vertical, 3).padding(.horizontal, 6)
         .opacity(item.inUse ? 0.6 : 1)
@@ -259,28 +264,18 @@ struct CleanupView: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if cleaner.confirming {
-                Text(tr("Переместить \(cleaner.chosen.count) в Корзину?", "Move \(cleaner.chosen.count) to Trash?")).font(.system(size: 11))
+                Text(tr("Переместить \(cleaner.chosen.count) в Корзину?", "Move \(cleaner.chosen.count) to Trash?")).font(.system(size: TextSize.small))
                 Spacer()
-                pill(tr("Отмена", "Cancel"), Color.white.opacity(0.12)) { cleaner.confirming = false }
-                pill(tr("Да, в Корзину", "Yes, move"), Theme.red) { cleaner.clean() }
+                Button(tr("Отмена", "Cancel")) { cleaner.confirming = false }.buttonStyle(GlassButtonStyle())
+                Button(tr("Да, в Корзину", "Yes, move")) { cleaner.clean() }.buttonStyle(DangerButtonStyle())
             } else {
                 Text(tr("Выбрано: \(diskText(cleaner.chosenSize))", "Selected: \(diskText(cleaner.chosenSize))"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.system(size: TextSize.small)).foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
-                pill(tr("В Корзину", "Move to Trash"), cleaner.chosenSize > 0 ? Theme.bar : Color.white.opacity(0.08)) {
-                    if cleaner.chosenSize > 0 { cleaner.confirming = true }
-                }
+                Button(tr("В Корзину", "Move to Trash")) { cleaner.confirming = true }
+                    .buttonStyle(SilverButtonStyle()).disabled(cleaner.chosenSize == 0)
             }
         }
         .disabled(cleaner.scanning || cleaner.cleaning)
-    }
-
-    private func pill(_ title: String, _ color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 11, weight: .semibold))
-                .padding(.horizontal, 11).frame(height: 28)
-                .background(Capsule().fill(color))
-        }
-        .buttonStyle(PressStyle())
     }
 }

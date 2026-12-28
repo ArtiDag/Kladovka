@@ -18,7 +18,14 @@ struct AppUsage: Identifiable, Equatable {
     var cpu: Double
     var mem: UInt64
     var processes: [ProcessUsage]   // свежие сверху по памяти
-    var id: String { name }
+    var path: String? = nil         // сама программа .app; у служебных процессов её нет
+    var id: String { path ?? name }
+
+    /// «com.apple.quicklook.ThumbnailsAgent» → «ThumbnailsAgent»: начало служебного имени у всех одинаковое и ничего не говорит.
+    var title: String {
+        let parts = name.split(separator: ".")
+        return parts.count > 2 && ["com", "org", "net", "io", "ru"].contains(parts[0].lowercased()) ? String(parts[parts.count - 1]) : name
+    }
 }
 
 struct Temperatures: Equatable {
@@ -72,14 +79,16 @@ enum SystemStats {
         let listPids: @convention(c) (UInt32, UInt32, UnsafeMutableRawPointer?, Int32) -> Int32
         let taskInfo: @convention(c) (Int32, Int32, UInt64, UnsafeMutableRawPointer?, Int32) -> Int32
         let procName: @convention(c) (Int32, UnsafeMutablePointer<CChar>?, UInt32) -> Int32
+        let procPath: @convention(c) (Int32, UnsafeMutablePointer<CChar>?, UInt32) -> Int32
     }
     private static let fns: ProcFns? = {
         guard let h = dlopen(nil, RTLD_LAZY),
-              let a = dlsym(h, "proc_listpids"), let b = dlsym(h, "proc_pidinfo"), let c = dlsym(h, "proc_name")
+              let a = dlsym(h, "proc_listpids"), let b = dlsym(h, "proc_pidinfo"), let c = dlsym(h, "proc_name"), let d = dlsym(h, "proc_pidpath")
         else { return nil }
         return ProcFns(listPids: unsafeBitCast(a, to: (@convention(c) (UInt32, UInt32, UnsafeMutableRawPointer?, Int32) -> Int32).self),
                        taskInfo: unsafeBitCast(b, to: (@convention(c) (Int32, Int32, UInt64, UnsafeMutableRawPointer?, Int32) -> Int32).self),
-                       procName: unsafeBitCast(c, to: (@convention(c) (Int32, UnsafeMutablePointer<CChar>?, UInt32) -> Int32).self))
+                       procName: unsafeBitCast(c, to: (@convention(c) (Int32, UnsafeMutablePointer<CChar>?, UInt32) -> Int32).self),
+                       procPath: unsafeBitCast(d, to: (@convention(c) (Int32, UnsafeMutablePointer<CChar>?, UInt32) -> Int32).self))
     }()
 
     /// struct proc_taskinfo из libproc.h — размер и порядок полей важны.
@@ -151,16 +160,17 @@ enum SystemStats {
         }
         prevProc = prevProc.filter { byPID[$0.key] != nil }   // умершие процессы выкидываем
 
-        // Группировка Helper-ов с основной программой — как раньше.
+        // Служебные процессы лежат внутри своей программы .app — по этому пути их и собираем.
         var groups: [String: AppUsage] = [:]
         for (pid, v) in byPID {
-            let full = procNameStr(fns, pid32: Int32(pid))
-            let app = appName(full)
-            var g = groups[app] ?? AppUsage(name: app, cpu: 0, mem: 0, processes: [])
+            let path = procPathStr(fns, pid32: Int32(pid))
+            let full = fullName(procNameStr(fns, pid32: Int32(pid)), path: path), app = appPath(path)
+            let name = app.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? appName(full)
+            var g = groups[app ?? name] ?? AppUsage(name: name, cpu: 0, mem: 0, processes: [], path: app)
             g.cpu += v.cpu
             g.mem += v.mem
             g.processes.append(ProcessUsage(pid: pid, name: full, cpu: v.cpu, mem: v.mem))
-            groups[app] = g
+            groups[app ?? name] = g
         }
         let all = groups.values.filter { $0.mem > 0 }
             .map { a -> AppUsage in var a = a; a.processes.sort { $0.mem > $1.mem }; return a }
@@ -204,6 +214,22 @@ enum SystemStats {
         let n = fns.procName(pid32, &buf, 256)
         guard n > 0 else { return "PID \(pid32)" }
         return (String(cString: buf) as NSString).lastPathComponent
+    }
+
+    private static func procPathStr(_ fns: ProcFns, pid32: Int32) -> String {
+        var buf = [CChar](repeating: 0, count: 4096)
+        return fns.procPath(pid32, &buf, 4096) > 0 ? String(cString: buf) : ""
+    }
+
+    /// Самая внешняя .app на пути: «…/Google Chrome.app/…/Google Chrome Helper.app/…» → «…/Google Chrome.app».
+    static func appPath(_ path: String) -> String? {
+        path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" }
+    }
+
+    /// Система обрезает имя процесса на 32 байтах, а русская буква занимает два: «Яндекс Музыка Helpe». Полное имя — в пути.
+    static func fullName(_ name: String, path: String) -> String {
+        let file = (path as NSString).lastPathComponent
+        return name.utf8.count >= 30 && file.hasPrefix(name) ? file : name
     }
 
     /// Занятая память — как «Использовано памяти» в Мониторинге системы: память программ + системная + сжатая.
@@ -296,11 +322,28 @@ final class SystemMonitor: ObservableObject {
     @Published private(set) var snapshot: SystemSnapshot?
     /// Последние 10 минут загрузки процессора (замер раз в 2 с) — для графика, только в памяти.
     @Published private(set) var cpuHistory: [Double] = []
+    /// Цвет и значок закреплены за программой, пока открыт монитор.
+    @Published private(set) var colors = ShareColors()
+    private var icons: [String: NSImage] = [:]
     private var timer: Timer?
     private var busy = false
+    private let isSample: Bool
+
+    init(sample: SystemSnapshot? = nil, history: [Double] = []) {
+        isSample = sample != nil
+        if let sample { snapshot = sample; cpuHistory = history; colors.update(sample.apps.map(\.id)) }
+    }
+
+    func icon(_ app: AppUsage) -> NSImage? {
+        guard let path = app.path else { return nil }
+        if let icon = icons[path] { return icon }
+        let icon = NSWorkspace.shared.icon(forFile: path).flattened(side: 16)
+        icons[path] = icon
+        return icon
+    }
 
     func start() {
-        guard timer == nil else { return }
+        guard timer == nil, !isSample else { return }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -319,6 +362,7 @@ final class SystemMonitor: ObservableObject {
             let s = await Shell.background { SystemStats.sample() }
             if let s {
                 snapshot = s
+                colors.update(s.apps.map(\.id))
                 cpuHistory.append(s.cpu)
                 if cpuHistory.count > 300 { cpuHistory.removeFirst(cpuHistory.count - 300) }
             }
@@ -327,15 +371,31 @@ final class SystemMonitor: ObservableObject {
     }
 }
 
+/// Кому из пяти самых тяжёлых программ какой цвет. Он не меняется, когда программы меняются местами:
+/// иначе полоса перекрашивалась бы каждые две секунды.
+struct ShareColors: Equatable {
+    private(set) var slots = [String?](repeating: nil, count: Theme.apps.count)
+
+    /// programs — от самой тяжёлой к лёгкой.
+    mutating func update(_ programs: [String]) {
+        let top = programs.prefix(slots.count)
+        for i in slots.indices where slots[i].map({ !top.contains($0) }) ?? false { slots[i] = nil }
+        for id in top where !slots.contains(id) { if let free = slots.firstIndex(of: nil) { slots[free] = id } }
+    }
+
+    func color(_ id: String) -> Color { slots.firstIndex(of: id).map { Theme.apps[$0] } ?? Theme.otherShare }
+}
+
 // MARK: - Низкий заряд батареи
 
 /// Внутренняя батарея упала до 15 / 10 / 5 % — «выезд» с предупреждением (включается в Настройках → События).
 struct BatteryWarningThresholds {
     private var lastThreshold = 100
 
-    mutating func consume(percent: Int) -> Int? {
+    /// На зарядке молчим, а как отключили — предупреждаем заново.
+    mutating func consume(percent: Int, pluggedIn: Bool = false) -> Int? {
         guard (0...100).contains(percent) else { return nil }
-        if percent > 20 { lastThreshold = 100; return nil }
+        if percent > 20 || pluggedIn { lastThreshold = 100; return nil }
         guard let threshold = [5, 10, 15].first(where: { percent <= $0 }), threshold < lastThreshold else { return nil }
         lastThreshold = threshold
         return percent
@@ -358,12 +418,12 @@ final class PowerMonitor {
     }
 
     private func check() {
-        guard Prefs.bool(Prefs.batteryWarnings), let percent = Self.batteryPercent() else { return }
-        if let warning = warnings.consume(percent: percent) { onLow?(warning) }
+        guard Prefs.bool(Prefs.batteryWarnings), let battery = Self.battery() else { return }
+        if let warning = warnings.consume(percent: battery.percent, pluggedIn: battery.pluggedIn) { onLow?(warning) }
     }
 
-    /// Заряд встроенной батареи в процентах; у Mac без батареи — nil.
-    static func batteryPercent() -> Int? {
+    /// Заряд встроенной батареи и подключено ли питание; у Mac без батареи — nil.
+    static func battery() -> (percent: Int, pluggedIn: Bool)? {
         guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() else { return nil }
         // Элементы списка — внутренние дескрипторы источников питания, а не CF-объекты:
@@ -375,29 +435,9 @@ final class PowerMonitor {
                   (desc[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType,
                   let current = desc[kIOPSCurrentCapacityKey] as? Int,
                   let max = desc[kIOPSMaxCapacityKey] as? Int, max > 0 else { continue }
-            return current * 100 / max
+            return (current * 100 / max, (desc[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue)
         }
         return nil
-    }
-}
-
-// MARK: - Цвета
-
-/// Системные цвета Apple для тёмного интерфейса.
-enum AppleColor {
-    static let blue = Color(red: 0.04, green: 0.52, blue: 1.00)
-    static let green = Color(red: 0.19, green: 0.82, blue: 0.35)
-    static let orange = Color(red: 1.00, green: 0.62, blue: 0.04)
-    static let red = Color(red: 1.00, green: 0.27, blue: 0.23)
-    static let pink = Color(red: 1.00, green: 0.22, blue: 0.37)
-    static let purple = Color(red: 0.75, green: 0.35, blue: 0.95)
-    static let indigo = Color(red: 0.37, green: 0.36, blue: 0.90)
-    static let teal = Color(red: 0.39, green: 0.82, blue: 1.00)
-    static let gray = Color(red: 0.56, green: 0.56, blue: 0.58)
-
-    /// Загрузка: синий в норме, оранжевый от 70 %, красный от 85 %.
-    static func load(_ percent: Double) -> Color {
-        percent >= 85 ? red : percent >= 70 ? orange : blue
     }
 }
 
@@ -406,15 +446,16 @@ enum AppleColor {
 struct MonitorView: View {
     enum Page { case apps, cleanup }
 
-    @StateObject private var monitor = SystemMonitor()
+    @StateObject private var monitor: SystemMonitor
     @StateObject private var cleaner = Cleaner()
     @StateObject private var page = Box(Page.apps)
     @StateObject private var openApp = Box<String?>(nil)
     @AppStorage(Prefs.monitorSortByCPU) private var sortByCPU = false
 
-    /// Цвета пяти самых тяжёлых групп процессов — точки в списке.
-    /// Системные цвета Apple (тёмная тема): пять программ в фиксированном порядке, остальное — серым.
-    static let palette: [Color] = [AppleColor.blue, AppleColor.green, AppleColor.orange, AppleColor.pink, AppleColor.purple]
+    /// Пример вместо живых цифр — для снимков.
+    init(sample: SystemSnapshot? = nil, history: [Double] = []) {
+        _monitor = StateObject(wrappedValue: SystemMonitor(sample: sample, history: history))
+    }
 
     var body: some View {
         let s = monitor.snapshot
@@ -430,12 +471,8 @@ struct MonitorView: View {
                 } label: {
                     Label(page.value == .cleanup ? tr("Назад к программам", "Back to apps") : tr("Очистка диска…", "Clean up disk…"),
                           systemImage: page.value == .cleanup ? "chevron.left" : "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 12).frame(height: 28)
-                        .background(Capsule().fill(Color.white.opacity(0.1)))
                 }
-                .buttonStyle(PressStyle())
+                .buttonStyle(GlassButtonStyle())
             }
             .frame(width: 236)
             .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -457,9 +494,9 @@ struct MonitorView: View {
 
     private func header(_ title: String, _ value: String) -> some View {
         HStack {
-            Text(title).font(.system(size: 12, weight: .semibold))
+            Text(title).font(.system(size: TextSize.body, weight: .semibold))
             Spacer()
-            Text(value).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
+            Text(value).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary).monospacedDigit()
         }
     }
 
@@ -467,76 +504,81 @@ struct MonitorView: View {
         VStack(alignment: .leading, spacing: 5) {
             header(tr("Процессор", "Processor"),
                    s.map { String(format: "%.0f %%", $0.cpu) + " · " + tr("\($0.cores) ядер", "\($0.cores) cores") } ?? "—")
-            StackBar(parts: [((s?.cpu ?? 0) / 100, AppleColor.load(s?.cpu ?? 0))])
+            StackBar(parts: [((s?.cpu ?? 0) / 100, Theme.load(s?.cpu ?? 0))])
             // ломаная за 10 минут: видно, когда нагрузка началась и как прошла
-            Sparkline(values: monitor.cpuHistory, color: AppleColor.load(monitor.cpuHistory.last ?? 0), height: 18)
+            Sparkline(values: monitor.cpuHistory, color: Theme.load(monitor.cpuHistory.last ?? 0), height: 18)
         }
     }
 
     private func memoryBlock(_ s: SystemSnapshot?) -> some View {
         let total = Double(max(s?.memTotal ?? 0, 1))
+        // Из чего сложилась занятая память: один цвет, от яркого к приглушённому.
+        let base = Theme.load(Double(s?.memUsed ?? 0) / total * 100), tones = [base, base.opacity(0.58), base.opacity(0.32)]
         return VStack(alignment: .leading, spacing: 5) {
             header(tr("Память", "Memory"), s.map { "\(memText($0.memUsed)) \(tr("из", "of")) \(memText($0.memTotal))" } ?? "—")
             StackBar(parts: [
-                (Double(s?.memWired ?? 0) / total, AppleColor.gray),
-                (Double(s?.memApps ?? 0) / total, AppleColor.teal),
-                (Double(s?.memCompressed ?? 0) / total, AppleColor.indigo),
+                (Double(s?.memApps ?? 0) / total, tones[0]),
+                (Double(s?.memWired ?? 0) / total, tones[1]),
+                (Double(s?.memCompressed ?? 0) / total, tones[2]),
             ])
-            HStack(spacing: 9) {
-                memoryLegend(tr("Система", "System"), bytes: s?.memWired, color: AppleColor.gray)
-                memoryLegend(tr("Программы", "Apps"), bytes: s?.memApps, color: AppleColor.teal)
-                memoryLegend(tr("Сжатая", "Compressed"), bytes: s?.memCompressed, color: AppleColor.indigo)
+            HStack(spacing: 6) {
+                memoryLegend(tr("Программы", "Apps"), bytes: s?.memApps, color: tones[0])
+                Spacer(minLength: 0)
+                memoryLegend(tr("Система", "System"), bytes: s?.memWired, color: tones[1])
+                Spacer(minLength: 0)
+                memoryLegend(tr("Сжатая", "Compressed"), bytes: s?.memCompressed, color: tones[2])
             }
-            .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.7))
+            .padding(.top, 2)
         }
     }
 
     private func memoryLegend(_ title: String, bytes: UInt64?, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(title)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).foregroundStyle(Theme.secondary)
+                Text(bytes.map(memText) ?? "—").foregroundStyle(Theme.text).monospacedDigit()
+            }
         }
-        .help(title + ": " + (bytes.map(memText) ?? "—"))
+        .font(.system(size: TextSize.small)).lineLimit(1).fixedSize()
+        .accessibilityElement(children: .combine)
     }
 
     private func diskBlock(_ s: SystemSnapshot?) -> some View {
         let p = s.map { $0.diskTotal > 0 ? Double($0.diskUsed) / Double($0.diskTotal) * 100 : 0 } ?? 0
         return VStack(alignment: .leading, spacing: 5) {
-            header(tr("Диск SSD", "SSD"), s.map { "\(diskText($0.diskUsed)) \(tr("из", "of")) \(diskText($0.diskTotal))" } ?? "—")
-            StackBar(parts: [(p / 100, AppleColor.load(p))])
-            if let s {
-                Text(tr("свободно \(diskText(s.diskFree))", "\(diskText(s.diskFree)) free"))
-                    .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.7))
-            }
+            header(tr("Диск", "Disk"), s.map { tr("свободно \(diskText($0.diskFree)) из \(diskText($0.diskTotal))", "\(diskText($0.diskFree)) free of \(diskText($0.diskTotal))") } ?? "—")
+            StackBar(parts: [(p / 100, Theme.load(p))])
         }
+        .help(s.map { tr("Занято \(diskText($0.diskUsed))", "\(diskText($0.diskUsed)) used") } ?? "")
     }
 
     private func sensorsBlock(_ s: SystemSnapshot?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 tempChip(tr("ЦП", "CPU"), s?.temps.cpu)
                 tempChip("SSD", s?.temps.ssd)
                 tempChip(tr("Батарея", "Battery"), s?.temps.battery)
             }
             if let b = s?.battery {
-                Text(tr("Аккумулятор: здоровье \(Int((b.health * 100).rounded())) % · \(b.cycles) \(Self.cyclesRu(b.cycles))",
+                Text(tr("Батарея: здоровье \(Int((b.health * 100).rounded())) % · \(b.cycles) \(Self.cyclesRu(b.cycles))",
                         "Battery: \(Int((b.health * 100).rounded()))% health · \(b.cycles) cycles"))
-                    .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.7))
+                    .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                     .lineLimit(1).minimumScaleFactor(0.9)
             }
         }
     }
 
+    /// Цветной сам градусник: спокойный зелёный не кричит, а жар красит и цифру.
     private func tempChip(_ title: String, _ t: Double?) -> some View {
-        let color: Color = (t ?? 0) >= 85 ? AppleColor.red : (t ?? 0) >= 70 ? AppleColor.orange : .white.opacity(0.85)
+        let color = t.map { Theme.load($0) } ?? Theme.tertiary
         return HStack(spacing: 3) {
-            Image(systemName: "thermometer.medium").font(.system(size: 9))
-            Text("\(title) \(t.map { "\(Int($0.rounded()))°" } ?? "—")")
+            Image(systemName: "thermometer.medium").font(.system(size: TextSize.mini, weight: .medium)).foregroundStyle(color)
+            Text("\(title) \(t.map { "\(Int($0.rounded()))°" } ?? "—")").foregroundStyle((t ?? 0) >= 70 ? color : Theme.text)
+                .font(.system(size: TextSize.small, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
         }
-        .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
-        .foregroundStyle(color)
-        .padding(.horizontal, 7).frame(height: 22)
-        .background(Capsule().fill(Color.white.opacity(0.08)))
+        .padding(.horizontal, 6).frame(height: 22)
+        .background(Capsule().fill(Theme.fill))
     }
 
     /// «1 цикл», «3 цикла», «5 циклов».
@@ -551,27 +593,26 @@ struct MonitorView: View {
 
     private func appsBlock(_ s: SystemSnapshot?) -> some View {
         let apps = (sortByCPU ? s?.appsByCPU : s?.apps) ?? []
-        return VStack(alignment: .leading, spacing: 7) {
-            Text(tr("Память по программам", "Memory by app")).font(.system(size: 12, weight: .semibold))
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(tr("Память по программам", "Memory by app")).font(.system(size: TextSize.body, weight: .semibold))
             if let s { shareBar(s) }
             HStack(spacing: 6) {   // тот же шаг, что в строках списка
                 Spacer()
-                sortHeader("RAM", active: !sortByCPU, width: 64) { sortByCPU = false }
-                    .help(tr("Нажми, чтобы отсортировать по памяти. Резидентная память процесса, включая общие страницы, без сжатых данных.", "Click to sort by memory. Resident memory, including shared pages and excluding compressed data."))
+                sortHeader(tr("Память", "Memory"), active: !sortByCPU, width: 64) { sortByCPU = false }
+                    .help(tr("Сколько памяти занимает программа. Нажми, чтобы отсортировать", "How much memory the app uses. Click to sort"))
                 Text(tr("доля", "share")).frame(width: 40, alignment: .trailing)
-                    .help(tr("Доля от суммы RSS всех доступных процессов, а не от занятой RAM.", "Share of all readable processes' RSS, not of physical RAM used."))
+                    .help(tr("Какая часть памяти всех программ приходится на эту", "This app's part of the memory used by all apps"))
                 sortHeader(tr("ЦП", "CPU"), active: sortByCPU, width: 44) { sortByCPU = true }
                     .help(tr("Нажми, чтобы отсортировать по загрузке процессора", "Click to sort by processor load"))
             }
-            .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.65)).padding(.trailing, 6)
+            .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary).padding(.trailing, 6)
             if apps.isEmpty {
-                Text(tr("Считаю…", "Measuring…")).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(tr("Считаю…", "Measuring…")).font(.system(size: TextSize.small)).foregroundStyle(.secondary)
             }
             ThinScrollView(axis: .vertical) {
                 VStack(spacing: 1) {
                     ForEach(apps) { a in
-                        // Цвет точки — место по памяти: он совпадает с полосой при любой сортировке.
-                        appRow(a, index: s?.apps.firstIndex { $0.id == a.id } ?? Self.palette.count)
+                        appRow(a)
                     }
                     if let s, !apps.isEmpty {
                         HStack(spacing: 6) {
@@ -582,7 +623,7 @@ struct MonitorView: View {
                             Text(share(s.unlistedMemory(besides: apps), of: s.appsMem)).frame(width: 40, alignment: .trailing)
                             Text(cpuText(s.unlistedCPU(besides: apps))).monospacedDigit().frame(width: 44, alignment: .trailing)
                         }
-                        .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.65))
+                        .font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(minHeight: 24)
                     }
@@ -597,59 +638,54 @@ struct MonitorView: View {
             Text(active ? title + " ↓" : title)
                 .fontWeight(active ? .semibold : .regular)
                 .foregroundStyle(.white.opacity(active ? 0.95 : 0.65))
-                .frame(width: width, height: 18, alignment: .trailing).contentShape(Rectangle())
+                .frame(width: width, height: 16, alignment: .trailing).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Цвета совпадают с точками в списке; длины — доли RSS, без пересчёта в физическую RAM.
+    /// Цвета совпадают с метками в списке; длины — доли RSS, без пересчёта в физическую RAM.
     private func shareBar(_ s: SystemSnapshot) -> some View {
         let all = Double(max(s.appsMem, 1))
-        let top = s.apps.prefix(Self.palette.count)
-        var parts: [(Double, Color)] = top.enumerated().map {
-            (Double($0.element.mem) / all, Self.palette[$0.offset])
-        }
+        let top = monitor.colors.slots.compactMap { id in s.apps.first { $0.id == id } }
         let topSum = top.reduce(UInt64(0)) { $0 + $1.mem }
-        parts.append((Double(s.appsMem.subtracting(topSum)) / all, AppleColor.gray.opacity(0.6)))
-        return VStack(alignment: .leading, spacing: 4) {
-            StackBar(parts: parts)
-                .help(tr("Доли RSS процессов. Общие страницы могут учитываться повторно; это не распределение физической RAM.", "Process RSS shares. Shared pages may be counted more than once; this is not a physical RAM breakdown."))
-            Text(tr("Программы \(memText(s.memApps)) · система \(memText(s.memWired)) · сжатая \(memText(s.memCompressed))",
-                    "Apps \(memText(s.memApps)) · system \(memText(s.memWired)) · compressed \(memText(s.memCompressed))"))
-                .font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
-            Text(tr("Полоса и доли — по процессам (RSS)", "Bar and shares: process RSS"))
-                .font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
+        return StackBar(parts: top.map { (Double($0.mem) / all, monitor.colors.color($0.id)) } + [(Double(s.appsMem.subtracting(topSum)) / all, Theme.otherShare)], height: 4).padding(.vertical, 1)
+            .help(tr("Кто сколько занимает из памяти всех программ. Общую память нескольких программ macOS считает у каждой, поэтому сумма бывает больше занятой", "How the memory of all apps is split. macOS counts shared memory once per app, so the sum can exceed the memory in use"))
+    }
+
+    @ViewBuilder private func appIcon(_ a: AppUsage) -> some View {
+        if let icon = monitor.icon(a) { Image(nsImage: icon).resizable().frame(width: 16, height: 16) } else {
+            Image(systemName: "gearshape.fill").font(.system(size: TextSize.small)).foregroundStyle(Theme.tertiary).frame(width: 16, height: 16)
         }
     }
 
-    @ViewBuilder private func appRow(_ a: AppUsage, index: Int) -> some View {
-        let isOpen = openApp.value == a.name
+    @ViewBuilder private func appRow(_ a: AppUsage) -> some View {
+        let isOpen = openApp.value == a.id
         let expandable = a.processes.count > 1
         VStack(spacing: 1) {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold))
+                Image(systemName: "chevron.right").font(.system(size: TextSize.mini, weight: .bold))
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                     .opacity(expandable ? 0.5 : 0).frame(width: 8)
-                Circle().fill(index < Self.palette.count ? Self.palette[index] : AppleColor.gray.opacity(0.6)).frame(width: 7, height: 7)
-                Text(a.name).lineLimit(1)
+                RoundedRectangle(cornerRadius: 1.5).fill(monitor.colors.color(a.id)).frame(width: 2, height: 14)
+                appIcon(a)
+                Text(a.title).lineLimit(1).help(a.name)
                 if expandable {
-                    Text("\(a.processes.count)").font(.system(size: 9)).foregroundStyle(.secondary)
+                    Text("\(a.processes.count)").font(.system(size: TextSize.mini)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Text(memText(a.mem)).frame(width: 64, alignment: .trailing)
                 Text(share(a.mem, of: monitor.snapshot?.appsMem ?? 0)).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
                 Text(cpuText(a.cpu)).foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
             }
-            .font(.system(size: 11)).monospacedDigit()
+            .font(.system(size: TextSize.small)).monospacedDigit()
             .padding(.vertical, 3).padding(.horizontal, 6)
             .frame(minHeight: 24)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(isOpen ? 0.08 : 0)))
+            .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Color.white.opacity(isOpen ? 0.08 : 0)))
             .contentShape(Rectangle())
             .onTapGesture {
                 guard expandable else { return }
-                withAnimation(.easeOut(duration: 0.2)) { openApp.value = isOpen ? nil : a.name }
+                withAnimation(.easeOut(duration: 0.2)) { openApp.value = isOpen ? nil : a.id }
             }
             if isOpen {
                 ForEach(a.processes.prefix(8)) { p in
@@ -660,13 +696,13 @@ struct MonitorView: View {
                         Text(share(p.mem, of: monitor.snapshot?.appsMem ?? 0)).frame(width: 40, alignment: .trailing)
                         Text(cpuText(p.cpu)).frame(width: 44, alignment: .trailing)
                     }
-                    .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
-                    .padding(.leading, 34).padding(.trailing, 6)
+                    .font(.system(size: TextSize.small)).monospacedDigit().foregroundStyle(.secondary)
+                    .padding(.leading, 49).padding(.trailing, 6)
                     .frame(minHeight: 20)
                 }
                 if a.processes.count > 8 {
                     Text(tr("и ещё \(a.processes.count - 8)", "and \(a.processes.count - 8) more"))
-                        .font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 34)
+                        .font(.system(size: TextSize.small)).foregroundStyle(.secondary).padding(.leading, 49)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -682,27 +718,32 @@ struct MonitorView: View {
 
     private func share(_ bytes: UInt64, of total: UInt64) -> String {
         let p = Double(bytes) / Double(max(total, 1)) * 100
-        return p < 1 ? "<1 %" : String(format: "%.0f %%", p)
+        return p < 1 ? "<1 %" : percent(p, digits: 0)
     }
 
     private func cpuText(_ cpu: Double) -> String {
-        cpu < 0.1 ? "0 %" : cpu < 10 ? String(format: "%.1f %%", cpu) : String(format: "%.0f %%", cpu)
+        cpu < 0.1 ? "0 %" : percent(cpu, digits: cpu < 10 ? 1 : 0)
+    }
+
+    private func percent(_ value: Double, digits: Int) -> String {
+        value.formatted(.number.precision(.fractionLength(digits)).locale(Lang.locale)) + " %"
     }
 }
 
 /// Полоска, разбитая на части (доли от целого).
 struct StackBar: View {
     let parts: [(Double, Color)]
-    var height: CGFloat = 4
+    var height: CGFloat = 3
 
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.fill)
                 HStack(spacing: 0) {
                     ForEach(0..<parts.count, id: \.self) { i in
-                        Rectangle().fill(parts[i].1)
-                            .frame(width: g.size.width * CGFloat(min(max(parts[i].0, 0), 1)))
+                        // Оттенки соседей близки, поэтому доли разделяет просвет.
+                        let width = g.size.width * CGFloat(min(max(parts[i].0, 0), 1)), split = i < parts.count - 1 && width > 2
+                        Rectangle().fill(parts[i].1).frame(width: split ? width - 1 : width).padding(.trailing, split ? 1 : 0)
                     }
                 }
                 .clipShape(Capsule())
@@ -713,8 +754,14 @@ struct StackBar: View {
     }
 }
 
-func memText(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
+/// Память — в двоичных единицах, место на диске — в десятичных, как в Finder.
+func memText(_ bytes: UInt64) -> String { sizeText(bytes, .memory) }
+func diskText(_ bytes: UInt64) -> String { sizeText(bytes, .file) }
+
+/// «12,92 ГБ» на языке Кладовки: он бывает не таким, как язык системы. Ноль — цифрой.
+private func sizeText(_ bytes: UInt64, _ style: ByteCountFormatStyle.Style) -> String {
+    Int64(clamping: bytes).formatted(ByteCountFormatStyle(style: style, allowedUnits: .all, spellsOutZero: false, includesActualByteCount: false, locale: Lang.locale))
+        .replacingOccurrences(of: "кБ", with: "КБ").replacingOccurrences(of: "kB", with: "KB")
 }
 
 /// Тонкий график последних значений (0…100) — мини-история нагрузки.

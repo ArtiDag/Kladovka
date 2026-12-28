@@ -13,12 +13,12 @@ import SwiftUI
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
         Lang.modeForTests = "ru"
-        let suite = "Kladovka.QuickChecks." + UUID().uuidString
+        let suite = TestSettings.suite("Kladovka.QuickChecks." + UUID().uuidString)
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         if CommandLine.arguments.contains("ui") { try await UIChecks.run(defaults) }
         else if CommandLine.arguments.contains("speech") { try await speech(defaults) }
-        else { spoken(); calculator(); reminders(); repeating(); waiting(); timeSteps(); dayTimes(); ringTones(); await updates(); try await stores(defaults); await translator() }
+        else { spoken(); calculator(); reminders(); ReminderPhrases.run { check($0, $1, $2) }; repeating(); waiting(); timeSteps(); dayTimes(); ringTones(); await updates(); try await stores(defaults); await translator() }
         print("RESULT: \(passed) passed, \(failed) failed")
         defaults.removePersistentDomain(forName: suite)
         exit(failed == 0 ? 0 : 1)
@@ -82,13 +82,13 @@ import SwiftUI
         for (before, said, want) in [("5 +", "+ 3", "5 + 3"), ("5 +", "3", "5 + 3"), ("5", "+ 3", "5 + 3"), ("5 +", "- 3", "5 - 3"), ("5 ×", "- 3", "5 × - 3"), ("5 + 3", "7 × 2", "7 × 2"), ("5 + 3", "", "5 + 3"), ("", "2 + 2", "2 + 2")] {
             let got = SpokenMath.join(before, said); check("«\(before)» и сказано «\(said)»", got == want, "→ \(got)")
         }
-        let typed = QuickInputModel(defaults: UserDefaults(suiteName: "kladovka-typed-words")!)
+        let typed = QuickInputModel(defaults: UserDefaults(suiteName: TestSettings.suite("kladovka-typed-words"))!)
         for (text, want) in [("корень из 16 плюс 2", 6.0), ("5 в кубе", 125), ("кубический корень из 27", 3), ("раздели 90 на 3", 30), ("купить 5 роз", nil), ("5 + 3 +", nil), ("встреча 12 в 5", nil)] as [(String, Double?)] {
             typed.expression = text
             var got: Double?; if case .answer(let a)? = typed.outcome { got = a.value }
             check("набрано словами «\(text)»", got == want, "→ \(String(describing: got))")
         }
-        UserDefaults().removePersistentDomain(forName: "kladovka-typed-words")
+        UserDefaults().removePersistentDomain(forName: TestSettings.suite("kladovka-typed-words"))
         var t = SpeechText.Track()
         t.add([("Привет", 0, 1, 0.9), (" коллеги", 1, 2, 0.9), (" второе", 4, 5, 0.9)], final: true, lines: true)
         check("пауза начинает новую строку", t.text == "Привет коллеги\nВторое", t.text.debugDescription)
@@ -229,7 +229,7 @@ import SwiftUI
         check("после года сна", f.string(from: ReminderRepeat(unit: .day).next(after: d("2027-12-23 12:00"), from: d("2026-12-23 09:00"))!) == "2027-12-24 09:00" && f.string(from: ReminderRepeat(unit: .month, day: 5).next(after: d("2027-12-23 12:00"), from: d("2026-12-05 09:00"))!) == "2028-01-05 09:00")
 
         // Старые заметки читаются, повтор сам встаёт на следующий раз, «отложить» график не сдвигает.
-        let defaults = UserDefaults(suiteName: "kladovka-repeat")!; defaults.removePersistentDomain(forName: "kladovka-repeat")
+        let defaults = UserDefaults(suiteName: TestSettings.suite("kladovka-repeat"))!; defaults.removePersistentDomain(forName: TestSettings.suite("kladovka-repeat"))
         defaults.set(Data(#"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","text":"Старая","created":800000000,"fired":false,"seen":true}]"#.utf8), forKey: NotesStore.key)
         var clock = now; let store = NotesStore(defaults: defaults, now: { clock }); var shown = 0
         check("заметки прежней версии на месте", store.notes.map(\.text) == ["Старая"])
@@ -259,7 +259,7 @@ import SwiftUI
         q.keepAnswer(); q.expression = "5 +"; q.keepAnswer(); check("⇧Enter без примера ничего не меняет", q.expression == "5 +" && q.calculations.count == count + 1); q.expression = "0,1 + 0,2"; q.keepAnswer(); check("дробный ответ считается дальше", Calculator.evaluate(q.expression + " × 2") != nil && q.expression == "0,3")
         q.calculations.isEmpty ? () : q.clear(); q.expression = "2 + 4"; q.submitCalculation(); q.expression = "1 + 1"; q.submitCalculation()
         q.reuse(q.calculations[1]); check("пример вернулся в строку", q.expression == "2 + 4")
-        defaults.removePersistentDomain(forName: "kladovka-repeat")
+        defaults.removePersistentDomain(forName: TestSettings.suite("kladovka-repeat"))
     }
 
     @MainActor static func dayTimes() {
@@ -276,23 +276,23 @@ import SwiftUI
             check("день и час «\(s)»", got == want, "→ \(got ?? "nil"), ждали \(want ?? "nil")")
         }
         if let r = ReminderParser.schedule(in: "каждую вторую пятницу в 10", now: now) { check("через неделю на вторую", r.repeats?.next(after: r.date, from: r.date).map { f.string(from: $0) } == "08.01.27 10:00") }
-        let q = QuickInputModel(defaults: UserDefaults(suiteName: "kladovka-large")!, copy: { _ in }); q.section = .calculator
+        let q = QuickInputModel(defaults: UserDefaults(suiteName: TestSettings.suite("kladovka-large"))!, copy: { _ in }); q.section = .calculator
         for e in ["2^60", "1/3000000000000", "1000000000000*1000000000000"] {
             q.expression = e; q.submitCalculation(); let next = q.continued("+") != nil; q.keepAnswer(); q.expression += "*2"
             if case .answer? = q.outcome { check("от большого ответа считаем дальше «\(e)»", next) } else { check("от большого ответа считаем дальше «\(e)»", false, q.expression) }
         }
-        UserDefaults.standard.removePersistentDomain(forName: "kladovka-large")
+        UserDefaults.standard.removePersistentDomain(forName: TestSettings.suite("kladovka-large"))
     }
 
     @MainActor static func ringTones() {
         func luma(_ c: Color) -> Double { let n = NSColor(ActivityRing.tone(c)).usingColorSpace(.sRGB)!; return (0.299 * n.redComponent + 0.587 * n.greenComponent + 0.114 * n.blueComponent) * n.alphaComponent }
-        for (name, c) in [("белое", Color.white), ("оранжевое", Theme.orange), ("синее", Theme.bar), ("зелёное", Theme.green), ("красное", Theme.red)] { check("кольцо \(name): яркость как у всех", abs(luma(c) - ActivityRing.brightness) < 0.01, "\(luma(c))") }
+        for (name, c) in [("белое", Color.white), ("оранжевое", Theme.orange), ("серебряное", Theme.silver), ("зелёное", Theme.green), ("красное", Theme.red)] { check("кольцо \(name): яркость как у всех", abs(luma(c) - ActivityRing.brightness) < 0.01, "\(luma(c))") }
     }
 
     @MainActor static func updates() async {
         check("номера версий сравниваются по частям", UpdateChecker.isNewer("1.10.0", than: "1.9.9") && UpdateChecker.isNewer("1.1.1", than: "1.1") && !UpdateChecker.isNewer("1.1.0", than: "1.1") && !UpdateChecker.isNewer("1.0.1", than: "1.1.0"))
         check("метка релиза", UpdateChecker.version("v1.2.0") == "1.2.0" && UpdateChecker.version("1.0.1") == "1.0.1" && UpdateChecker.version("latest") == nil && UpdateChecker.version("1.2/../x") == nil)
-        let name = "kladovka-updates", d = UserDefaults(suiteName: name)!; d.removePersistentDomain(forName: name); d.set(true, forKey: Prefs.checkUpdates)
+        let name = TestSettings.suite("kladovka-updates"), d = UserDefaults(suiteName: name)!; d.removePersistentDomain(forName: name); d.set(true, forKey: Prefs.checkUpdates)
         final class Server: @unchecked Sendable { var tag: String? = "1.2.0"; var calls = 0 }
         let server = Server(); var clock = Date(timeIntervalSince1970: 1_800_000_000), shown: [String] = [], canShow = false
         let u = UpdateChecker(current: "1.1.0", defaults: d, now: { clock }, fetch: { server.calls += 1; return server.tag }); u.onNew = { if canShow { shown.append($0) }; return canShow }
@@ -314,7 +314,7 @@ import SwiftUI
 
     // MARK: Ждут ответа
     @MainActor static func waiting() {
-        let name = "kladovka-waiting", defaults = UserDefaults(suiteName: name)!; defaults.removePersistentDomain(forName: name)
+        let name = TestSettings.suite("kladovka-waiting"), defaults = UserDefaults(suiteName: name)!; defaults.removePersistentDomain(forName: name)
         defer { defaults.removePersistentDomain(forName: name) }
         var clock = Date(timeIntervalSince1970: 1_800_000_000); let start = clock
         let store = NotesStore(defaults: defaults, now: { clock }); let c = AlertCenter(notes: store, defaults: defaults, now: { clock }); var rang = 0
@@ -438,7 +438,7 @@ import SwiftUI
         old.forEach { defaults.set("x", forKey: $0) }; defaults.set("color", forKey: "quickSection")
         let fresh = QuickInputModel(defaults: defaults)
         check("от выбора цвета ничего не осталось", old.allSatisfy { defaults.object(forKey: $0) == nil } && fresh.section == .calculator && fresh.calculations == q.calculations)
-        check("клавиши Carbon", GlobalHotkey.carbon(655_360) == 0x0200 | 0x0800)
+        check("клавиши Carbon", Shortcut(code: 0, mods: 655_360).carbonMods == 0x0200 | 0x0800)
     }
 
     // MARK: Переводчик (без системы: очередь и состояния)
@@ -448,13 +448,14 @@ import SwiftUI
         let german = "Guten Tag, wir möchten Ihnen mitteilen, dass die Lieferung am Freitag ankommt."
         check("третий язык узнаётся", TranslationDirection.detect(german) == .init(source: "de", target: "ru"))
         check("пара с другим языком", TranslationDirection.detect("Привет", other: "de") == .init(source: "ru", target: "de") && TranslationDirection.detect("你好", other: "zh") == .init(source: "zh", target: "ru") && TranslationDirection.detect("Good morning, how are you today?", home: "en", other: "fr").source == "en")
-        let store = UserDefaults(suiteName: "kladovka-languages")!; store.removePersistentDomain(forName: "kladovka-languages")
+        check("пара по языку системы", [["ru-RU", "en-US"], ["en-US", "ru-RU"], ["en-GB"], ["de-DE"], ["zh-Hans-CN", "en"], ["xx"], []].map(TranslatorModel.defaultPair) == [["ru", "en"], ["en", "ru"], ["en", "es"], ["de", "en"], ["zh", "en"], ["en", "es"], ["en", "es"]])
+        let store = UserDefaults(suiteName: TestSettings.suite("kladovka-languages"))!; store.removePersistentDomain(forName: TestSettings.suite("kladovka-languages"))
         let l = TranslatorModel(delay: 0, defaults: store, readiness: { _ in .ready })
         check("пустое поле: русский → английский", l.direction == .ruEn && l.detects)
         l.choose(target: "de"); check("выбран немецкий", l.direction == .init(source: "ru", target: "de")); l.input = "Привет"; check("и остаётся", l.direction.target == "de")
         l.input = "Guten Morgen"; check("обратно на русский", l.direction == .init(source: "de", target: "ru"))
         l.input = ""; l.choose(source: "fr"); l.input = "Bonjour"; check("язык выбран руками", l.direction == .init(source: "fr", target: "ru") && !l.detects); l.choose(source: nil); check("снова сам", l.detects)
-        check("выбор переживает перезапуск", TranslatorModel(delay: 0, defaults: store, readiness: { _ in .ready }).other == "fr"); store.removePersistentDomain(forName: "kladovka-languages")
+        check("выбор переживает перезапуск", TranslatorModel(delay: 0, defaults: store, readiness: { _ in .ready }).other == "fr"); store.removePersistentDomain(forName: TestSettings.suite("kladovka-languages"))
         check("склейка строк снимка", TranslatorModel.joinLines("Hello my\nfriend.\nNew line\n\nBig para-\ngraph") == "Hello my friend.\nNew line\n\nBig paragraph", TranslatorModel.joinLines("Hello my\nfriend.\nNew line\n\nBig para-\ngraph"))
         var state = TranslatorModel.Readiness.ready
         let t = TranslatorModel(delay: 20_000_000, readiness: { _ in state })

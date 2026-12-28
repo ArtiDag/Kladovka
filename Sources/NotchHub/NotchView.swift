@@ -96,6 +96,7 @@ struct NotchView: View {
     @AppStorage(Prefs.panelOpacity) private var panelOpacity = 1.0
     @AppStorage(Prefs.language) private var language = "auto"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Group {
@@ -146,6 +147,13 @@ struct NotchView: View {
             ExpandedPanelSurface(opacity: panelOpacity)
         }
         .clipShape(shape)
+        .background {
+            // Есть и у свёрнутой чёлки, только невидимо: появившись при раскрытии, размытие сразу встало бы
+            // в полный размер и светлым полем обогнало чёрную форму.
+            if PanelBlur.isNeeded(opacity: panelOpacity, reduceTransparency: reduceTransparency) {
+                PanelBlur(topRadius: r.top, bottomRadius: r.bottom).opacity(mode == .collapsed ? 0 : 1).allowsHitTesting(false)
+            }
+        }
         .contentShape(shape)
         .modifier(NotchFileDrop(model: model, enabled: mode != .expanded))
         .onTapGesture { if mode == .collapsed { model.onToggleRequest?(true) } }
@@ -186,19 +194,19 @@ struct PeekView: View {
                 leading
                 VStack(alignment: .leading, spacing: 2) {
                     Text(peek.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: TextSize.regular, weight: .semibold))
                         .foregroundStyle(.white)
                     Text(peek.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(.system(size: TextSize.small))
+                        .foregroundStyle(Theme.tertiary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 4)
                 ForEach(peek.extra) { item in
                     Button { close(); item.action() } label: {
-                        Text(item.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                        Text(item.title).font(.system(size: TextSize.small, weight: .semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 11).padding(.vertical, 5)
-                            .background(Capsule().fill(Color.white.opacity(0.16))).contentShape(Capsule())
+                            .background(Capsule().fill(Theme.fillStrong)).contentShape(Capsule())
                             .fixedSize()
                     }.buttonStyle(PressStyle())
                 }
@@ -206,10 +214,10 @@ struct PeekView: View {
                 if peek.action != nil || peek.style == .screenshot {
                     Button(action: close) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .font(.system(size: TextSize.mini, weight: .bold))
+                            .foregroundStyle(Theme.tertiary)
                             .frame(width: 18, height: 18)
-                            .background(Circle().fill(Color.white.opacity(0.12)))
+                            .background(Circle().fill(Theme.fillStrong))
                             .contentShape(Circle())
                     }
                     .buttonStyle(PressStyle())
@@ -227,12 +235,12 @@ struct PeekView: View {
         if let img = peek.image {
             Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
                 .frame(width: 38, height: 38)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
                 .shadow(color: peek.tint.opacity(0.5), radius: 8)
         } else {
             ZStack {
                 Circle().fill((peek.style == .timer ? Color.white : peek.tint).opacity(0.18))
-                Image(systemName: peek.icon).font(.system(size: 14, weight: .bold))
+                Image(systemName: peek.icon).font(.system(size: TextSize.regular, weight: .bold))
                     .foregroundStyle(peek.style == .timer ? .white : peek.tint)
             }
             .frame(width: 34, height: 34)
@@ -242,22 +250,23 @@ struct PeekView: View {
     @ViewBuilder private var trailing: some View {
         if let t = peek.actionTitle {
             Text(t)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 11).padding(.vertical, 5)
-                .background(Capsule().fill(peek.tint))
+                .font(.system(size: TextSize.body, weight: .medium))
+                .foregroundStyle(Theme.onSilver)
+                .padding(.horizontal, 12).frame(height: ControlMetrics.height)
+                .background(SilverGlass(filled: true))
         } else if peek.style == .screenshot {
             ProgressView().controlSize(.small).padding(.horizontal, 6)
                 .accessibilityHidden(true)
         } else if let pct = peek.percent {
-            let color = peek.style == .headphones ? Theme.green : Theme.usage(pct)
+            // Скачанное почти целиком — не перегрузка: красным здесь пугать нечем.
+            let color = peek.style == .headphones ? Theme.green : Theme.silver
             ZStack {
-                Circle().stroke(Color.white.opacity(0.12), lineWidth: 3)
+                Circle().stroke(Theme.fillStrong, lineWidth: 3)
                 Circle().trim(from: 0, to: min(max(pct / 100, 0), 1))
                     .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text("\(Int(pct.rounded()))")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .font(.system(size: TextSize.mini, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
             }
             .frame(width: 28, height: 28)
@@ -291,7 +300,7 @@ struct MiniRing: View {
     let color: Color
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
+            Circle().stroke(Theme.fillStrong, lineWidth: 2.5)
             Circle().trim(from: 0, to: min(max(fraction, 0), 1))
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
@@ -333,7 +342,7 @@ struct IconButton: View {
     let action: () -> Void
     @StateObject private var hover = Box(false)
 
-    init(_ symbol: String, size: CGFloat = 11, tint: Color = .white, action: @escaping () -> Void) {
+    init(_ symbol: String, size: CGFloat = TextSize.small, tint: Color = .white, action: @escaping () -> Void) {
         self.symbol = symbol
         self.size = size
         self.tint = tint

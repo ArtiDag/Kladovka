@@ -211,7 +211,7 @@ struct HeadphonesPeekView: View {
             HStack(spacing: 12) {
                 ZStack {
                     Image(systemName: icon)
-                        .font(.system(size: 30, weight: .regular))
+                        .font(.system(size: TextSize.hero, weight: .regular))
                         .foregroundStyle(.white)
                         .opacity(movieReady.value ? 0 : 1)
                     if animated, let url = HeadphonesAnimation.movie(for: battery) {
@@ -222,16 +222,16 @@ struct HeadphonesPeekView: View {
                 .frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("Подключено", "Connected"))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: TextSize.small, weight: .medium))
+                        .foregroundStyle(Theme.tertiary)
                     Text(battery.name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: TextSize.regular, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1).truncationMode(.tail)
                     if battery.expectsCase || battery.caseLevel != nil {
                         Text(battery.caseLevel.map { tr("Футляр \($0)%", "Case \($0)%") } ?? tr("Футляр —", "Case —"))
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .font(.system(size: TextSize.small, weight: .medium))
+                            .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -254,12 +254,12 @@ struct HeadphonesPeekView: View {
         let level = battery.minLevel
         let color = level.map { $0 <= 20 ? Theme.red : Theme.green } ?? .gray
         return ZStack {
-            Circle().stroke(Color.white.opacity(0.16), lineWidth: 3)
+            Circle().stroke(Theme.fillStrong, lineWidth: 3)
             Circle().trim(from: 0, to: shown.value || reduceMotion || !animated ? CGFloat(level ?? 0) / 100 : 0)
                 .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text(level.map(String.init) ?? "—")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .font(.system(size: TextSize.body, weight: .semibold, design: .rounded))
                 .monospacedDigit().foregroundStyle(color)
         }
         .frame(width: 34, height: 34)

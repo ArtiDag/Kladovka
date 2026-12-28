@@ -31,6 +31,11 @@ enum NotificationCache {
         return candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? candidates[0]
     }
 
+    /// Когда база менялась в последний раз: без изменений копировать её незачем.
+    static func stamp(_ db: URL) -> [Date?] {
+        [db.path, db.path + "-wal"].map { (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
+    }
+
     /// Письма «Почты» с номером записи больше `after` (по возрастанию) и номер самой свежей записи.
     static func mail(in db: URL, after: Int64?) throws -> (last: Int64, entries: [Entry]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NotchHub-\(UUID().uuidString)", isDirectory: true)
@@ -126,53 +131,57 @@ final class MailNotificationCache: ObservableObject {
     private static let lastKey = "mailCacheLastRec"
     private var timer: Timer?
     private var busy = false
+    private var stamp: [Date?] = []
+    private let defaults: UserDefaults
+    private let database: () -> URL
 
-    init() {
+    init(defaults: UserDefaults = .standard, automaticallyStart: Bool = true, database: @escaping () -> URL = NotificationCache.databaseURL) {
+        self.defaults = defaults
+        self.database = database
+        guard automaticallyStart else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.check() }
+            Task { @MainActor in await self?.check() }
         }
-        check()
+        Task { await check() }
     }
 
-    func check() {
-        guard Prefs.bool(Prefs.mailFromCache) else {
-            Self.working = false
-            access = .unknown
-            return
-        }
+    private var isOn: Bool { defaults.bool(forKey: Prefs.mailEnabled) && defaults.bool(forKey: Prefs.mailFromCache) }
+
+    func check() async {
+        guard isOn else { return set(.unknown) }
         guard !busy else { return }
         busy = true
-        let since = UserDefaults.standard.object(forKey: Self.lastKey) as? Int64
-        Task {
-            let outcome = await Shell.background { () -> Result<(Int64, [NotificationCache.Entry]), NotificationCache.Failure> in
-                do {
-                    let r = try NotificationCache.mail(in: NotificationCache.databaseURL(), after: since)
-                    return .success((r.last, r.entries))
-                } catch let f as NotificationCache.Failure {
-                    return .failure(f)
-                } catch {
-                    return .failure(.failed(error.localizedDescription))
-                }
-            }
-            busy = false
-            switch outcome {
-            case .success(let (last, entries)):
-                Self.working = true
-                access = .ok
-                UserDefaults.standard.set(last, forKey: Self.lastKey)
-                if since != nil, !entries.isEmpty { onMail?(entries) }
-            case .failure(.denied):
-                Self.working = false
-                access = .denied
-            case .failure(.notFound):
-                Self.working = false
-                access = .error(tr("база уведомлений не найдена", "notification database not found"))
-                Log.write("Кэш уведомлений: база не найдена")
-            case .failure(.failed(let s)):
-                Self.working = false
-                access = .error(s)
-                Log.write("Кэш уведомлений: \(s)")
-            }
+        defer { busy = false }
+        let since = defaults.object(forKey: Self.lastKey) as? Int64
+        let db = database(), known = access == .ok ? stamp : []
+        let (now, outcome) = await Shell.background { () -> ([Date?], Result<(last: Int64, entries: [NotificationCache.Entry]), NotificationCache.Failure>?) in
+            let now = NotificationCache.stamp(db)
+            guard now != known else { return (now, nil) }
+            do { return (now, .success(try NotificationCache.mail(in: db, after: since))) }
+            catch let failure as NotificationCache.Failure { return (now, .failure(failure)) }
+            catch { return (now, .failure(.failed(error.localizedDescription))) }
         }
+        guard isOn else { return set(.unknown) }   // выключили, пока читали
+        guard let outcome else { return }
+        stamp = now
+        switch outcome {
+        case .success(let (last, entries)):
+            set(.ok)
+            // Каждая запись в настройки будит всё приложение, поэтому пишем только новое.
+            if last != since { defaults.set(last, forKey: Self.lastKey) }
+            if since != nil, !entries.isEmpty, defaults.bool(forKey: Prefs.mailNotify) { onMail?(entries) }
+        case .failure(.denied): set(.denied)
+        case .failure(.notFound):
+            set(.error(tr("macOS не хранит уведомления там, где Кладовка их ждёт", "macOS keeps notifications somewhere Kladovka doesn't expect")), log: "база не найдена")
+        case .failure(.failed(let reason)):
+            set(.error(tr("Не получилось прочитать уведомления", "Couldn't read notifications")), log: reason)
+        }
+    }
+
+    private func set(_ new: Access, log reason: String? = nil) {
+        Self.working = new == .ok
+        guard access != new else { return }
+        access = new
+        if let reason { Log.write("Кэш уведомлений: \(reason)") }
     }
 }

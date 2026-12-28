@@ -64,7 +64,7 @@ struct LockScreenSnapshot {
         guard rows > 0 else { return [] }
         var list = pending.prefix(rows).map { a in
             let kind = a.source == .meeting ? tr("Встреча", "Meeting") : tr("Напоминание", "Reminder")
-            return Alert(id: a.id, title: showsText ? a.title : kind, subtitle: a.source == .meeting ? a.subtitle(at: now) : a.allDay ? tr("Сегодня", "Today") : ReminderParser.label(a.date), meeting: a.source == .meeting)
+            return Alert(id: a.id, title: showsText || a.source == .timer ? a.title : kind, subtitle: a.source == .meeting || a.source == .timer ? a.subtitle(at: now) : a.allDay ? tr("Сегодня", "Today") : ReminderParser.label(a.date), meeting: a.source == .meeting)
         }
         if pending.count > rows { list[rows - 1].subtitle += tr(" · ещё \(pending.count - rows)", " · \(pending.count - rows) more") }
         return list
@@ -98,11 +98,11 @@ struct LockScreenCards: View {
         VStack(spacing: 10) {
             ForEach(snapshot.alerts) { alert in
                 HStack(spacing: 10) {
-                    Image(systemName: alert.meeting ? "calendar" : "bell.fill").font(.system(size: 14, weight: .semibold))
+                    Image(systemName: alert.meeting ? "calendar" : "bell.fill").font(.system(size: TextSize.regular, weight: .semibold))
                         .foregroundStyle(alert.meeting ? Color.white : Theme.orange).frame(width: 20)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(alert.title).font(.system(size: 13, weight: .semibold))
-                        Text(alert.subtitle).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
+                        Text(alert.title).font(.system(size: TextSize.regular, weight: .semibold))
+                        Text(alert.subtitle).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
                     }.lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -114,7 +114,7 @@ struct LockScreenCards: View {
             if snapshot.awake {
                 HStack {
                     Image(systemName: "cup.and.saucer.fill").foregroundStyle(.white)
-                    Text(tr("Экран не гаснет", "Display stays awake")).font(.system(size: 12, weight: .medium))
+                    Text(tr("Не выключать экран", "Keep display awake")).font(.system(size: TextSize.body, weight: .medium))
                     Spacer()
                     control("xmark", label: tr("Выключить режим", "Turn off"), action: actions.stopAwake)
                 }
@@ -125,13 +125,13 @@ struct LockScreenCards: View {
                 HStack(spacing: 10) {
                     MiniRing(fraction: snapshot.timerFraction, color: Theme.orange).frame(width: 20, height: 20)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(tr("Таймер", "Timer")).font(.system(size: 11, weight: .medium))
+                        Text(tr("Таймер", "Timer")).font(.system(size: TextSize.small, weight: .medium))
                         if snapshot.timerPaused {
-                            Text(tr("На паузе", "Paused")).font(.system(size: 9)).foregroundStyle(.secondary)
+                            Text(tr("На паузе", "Paused")).font(.system(size: TextSize.small)).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 4)
-                    Text(Fmt.clock(remaining)).font(.system(size: 20, weight: .medium, design: .rounded))
+                    Text(Fmt.clock(remaining)).font(.system(size: TextSize.display, weight: .medium, design: .rounded))
                         .monospacedDigit().foregroundStyle(.white)
                     control(snapshot.timerPaused ? "play.fill" : "pause.fill",
                             label: snapshot.timerPaused ? tr("Продолжить таймер", "Resume timer") : tr("Пауза таймера", "Pause timer"),
@@ -154,19 +154,19 @@ struct LockScreenCards: View {
                         if let art = snapshot.artwork {
                             Image(nsImage: art).resizable().aspectRatio(contentMode: .fill)
                         } else {
-                            Color.white.opacity(0.08).overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
+                            Theme.fill.overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
                         }
                     }
                     .frame(width: compact ? 38 : 46, height: compact ? 38 : 46)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.medium))
                 }
                 .buttonStyle(.plain)
                 .disabled(!canExpandArtwork)
                 .help(tr("Развернуть обложку", "Expand artwork"))
                 .accessibilityLabel(tr("Развернуть обложку", "Expand artwork"))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(snapshot.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(snapshot.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(snapshot.title).font(.system(size: TextSize.regular, weight: .semibold)).lineLimit(1)
+                    Text(snapshot.subtitle).font(.system(size: TextSize.small)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if snapshot.playing { EqualizerBars(color: Theme.music).frame(width: 16, height: 12) }
@@ -180,12 +180,12 @@ struct LockScreenCards: View {
                     .frame(height: 12)
                     Text("-" + Fmt.clock(max(snapshot.duration - snapshot.elapsed, 0)))
                 }
-                .font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary)
+                .font(.system(size: TextSize.small)).monospacedDigit().foregroundStyle(.secondary)
             }
             HStack(spacing: 24) {
                 control("backward.fill", label: tr("Предыдущий трек", "Previous track"), action: actions.previous)
                 control(snapshot.playing ? "pause.fill" : "play.fill", label: snapshot.playing ? tr("Пауза", "Pause") : tr("Играть", "Play"),
-                        size: 21, action: actions.togglePlayback)
+                        size: TextSize.display, action: actions.togglePlayback)
                 control("forward.fill", label: tr("Следующий трек", "Next track"), action: actions.next)
             }
         }
@@ -194,7 +194,7 @@ struct LockScreenCards: View {
         .modifier(LockCardGlass())
     }
 
-    private func control(_ symbol: String, label: String, size: CGFloat = 12, action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, label: String, size: CGFloat = TextSize.body, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: size, weight: .semibold))
                 .frame(width: 30, height: 30).contentShape(Rectangle())
@@ -236,7 +236,7 @@ struct LockScreenArtworkView: View {
                 .accessibilityLabel(tr("Вернуться к экрану блокировки", "Return to the lock screen"))
                 VStack(spacing: 8) {
                     Text(date, format: .dateTime.weekday(.wide).day().month(.wide).locale(Lang.locale))
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: TextSize.large, weight: .medium))
                         .onTapGesture(perform: close)
                     Text(date, style: .time)
                         .font(.system(size: geometry.size.height < 700 ? 42 : 64, weight: .light, design: .rounded))
@@ -244,8 +244,8 @@ struct LockScreenArtworkView: View {
                         .onTapGesture(perform: close)
                     Spacer(minLength: 0)
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(snapshot.title).font(.system(size: 22, weight: .semibold)).lineLimit(2).onTapGesture(perform: close)
-                        Text(snapshot.subtitle).font(.system(size: 15)).foregroundStyle(.white.opacity(0.85)).lineLimit(1).onTapGesture(perform: close)
+                        Text(snapshot.title).font(.system(size: TextSize.display, weight: .semibold)).lineLimit(2).onTapGesture(perform: close)
+                        Text(snapshot.subtitle).font(.system(size: TextSize.large)).foregroundStyle(Theme.text).lineLimit(1).onTapGesture(perform: close)
                         if snapshot.duration > 0 {
                             HStack(spacing: 12) {
                                 Text(Fmt.clock(snapshot.elapsed)).onTapGesture(perform: close)
@@ -253,7 +253,7 @@ struct LockScreenArtworkView: View {
                                     actions.seek($0 * snapshot.duration)
                                 }.frame(height: 20)
                                 Text("-" + Fmt.clock(max(0, snapshot.duration - snapshot.elapsed))).onTapGesture(perform: close)
-                            }.font(.system(size: 11)).monospacedDigit()
+                            }.font(.system(size: TextSize.small)).monospacedDigit()
                         }
                         HStack(spacing: 40) {
                             Spacer()
@@ -268,7 +268,7 @@ struct LockScreenArtworkView: View {
                     .frame(maxWidth: 540)
                     Button(action: close) {
                         Label(tr("К экрану блокировки", "Back to lock screen"), systemImage: "chevron.down")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: TextSize.body, weight: .medium))
                             .padding(.horizontal, 18).padding(.vertical, 10)
                     }
                     .buttonStyle(.plain)
@@ -285,7 +285,7 @@ struct LockScreenArtworkView: View {
         .transaction { if reduceMotion { $0.animation = nil } }
     }
 
-    private func playbackButton(_ symbol: String, label: String, size: CGFloat = 24,
+    private func playbackButton(_ symbol: String, label: String, size: CGFloat = TextSize.display,
                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: size, weight: .semibold))
@@ -299,13 +299,13 @@ struct LockScreenArtworkView: View {
 private struct LockCardGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            content.glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            content.glassEffect(.clear, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         } else {
             content.background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(.white.opacity(0.18), lineWidth: 0.7))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                        .strokeBorder(Theme.fillStrong, lineWidth: 0.7))
             }
         }
     }
@@ -348,7 +348,7 @@ struct LiveLockScreenView: View {
                 if preview {
                     HStack {
                         Text(demo ? tr("Предпросмотр · пример", "Preview · sample") : tr("Предпросмотр", "Preview"))
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .font(.system(size: TextSize.small)).foregroundStyle(.secondary)
                         Spacer()
                         Button(action: close) { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).accessibilityLabel(tr("Закрыть предпросмотр", "Close preview"))

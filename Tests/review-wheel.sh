@@ -10,7 +10,7 @@ for source in Sources/NotchHub/*.swift; do
   [[ "$source" == "Sources/NotchHub/App.swift" ]] || sources+=("$source")
 done
 if ! swiftc -module-cache-path "$PWD/.build/module-cache/wheel-review" -parse-as-library \
-  "${sources[@]}" Tests/WheelRegressionChecks.swift Tests/WheelNativePreview.swift Tests/WheelReadOnlyChecks.swift -o "$work/wheel-review" \
+  "${sources[@]}" Tests/TestSettings.swift Tests/WheelRegressionChecks.swift Tests/WheelNativePreview.swift Tests/WheelReadOnlyChecks.swift -o "$work/wheel-review" \
   2> build/wheel-review/compiler.log; then
   cat build/wheel-review/compiler.log
   exit 1

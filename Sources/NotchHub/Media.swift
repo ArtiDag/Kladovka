@@ -156,7 +156,7 @@ struct PlayerApp: Equatable {
 struct PinnedPlaybackOperations {
     var isRunning: () -> Bool
     var launchInBackground: () async -> Bool
-    var send: (YandexPlaybackAction, @escaping @MainActor () -> Bool) async -> YandexPlaybackResult
+    var send: (YandexPlaybackAction, @escaping @MainActor @Sendable () -> Bool) async -> YandexPlaybackResult
     var sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     /// Play presses the button in Yandex's window, so it must have a usable one.
     var isWindowVisible: () -> Bool = { true }
@@ -227,6 +227,8 @@ final class MediaService: ObservableObject {
     @Published private(set) var source: MusicSource = .automatic
     @Published private(set) var controlError: String?
     @Published private(set) var isControllingPlayback = false
+    /// Что происходит, пока плеер не ответил: молчащий кружок выглядит как поломка.
+    @Published private(set) var controlStage: String?
     @Published private(set) var title = ""
     @Published private(set) var artist = ""
     @Published private(set) var album = ""
@@ -237,7 +239,6 @@ final class MediaService: ObservableObject {
     /// Кто играет сейчас; если ничего — последний плеер, который играл.
     @Published private(set) var player: PlayerApp?
     @Published private(set) var accent: Color?
-    @Published private(set) var liked = false
 
     /// Сменился трек (не первый запуск) — для «выезда» с обложкой.
     var onTrackChange: (@MainActor () -> Void)?
@@ -246,11 +247,14 @@ final class MediaService: ObservableObject {
     private var elapsedStamp = Date()
 
     var hasTrack: Bool { hasInfo && !title.isEmpty }
+    /// Есть что показать в плеере: трек, выполняемая команда или её ошибка.
+    var showsCard: Bool { hasTrack || isControllingPlayback || controlStage != nil || controlError != nil }
     var displayTitle: String { hasTrack ? title : tr("Ничего не играет", "Nothing playing") }
     var displaySubtitle: String {
+        if let controlStage { return controlStage }
         if let controlError { return controlError }
         if hasTrack { return artist.isEmpty ? album : artist }
-        if let p = player { return tr("Открыть \(p.name)", "Open \(p.name)") }
+        if let p = player { return p.name }
         return tr("Включи музыку в любом плеере", "Play music in any player")
     }
 
@@ -334,7 +338,7 @@ final class MediaService: ObservableObject {
         trackWork?.cancel(); trackWork = nil
         source = newSource
         if automaticallyStart { UserDefaults.standard.set(newSource.rawValue, forKey: Prefs.musicSource) }
-        hasInfo = false; isPlaying = false; liked = false; controlError = nil
+        hasInfo = false; isPlaying = false; controlError = nil
         title = ""; artist = ""; album = ""; duration = 0
         elapsedBase = 0; elapsedStamp = Date()
         artwork = nil; accent = nil
@@ -402,7 +406,7 @@ final class MediaService: ObservableObject {
         emptyWork?.cancel(); emptyWork = nil; emptyToken = nil
 
         let now = Date()
-        let previousElapsed = elapsed(at: now)
+        let previousElapsed = elapsed(at: now), wasPlaying = isPlaying
         let newIdentity = identity == nil || identity!.differs(from: snapshot)
         let changed = hasInfo && newIdentity
         if newIdentity {
@@ -440,8 +444,9 @@ final class MediaService: ObservableObject {
         // Sparse metadata and artworkUnchanged both retain this identity's image.
         // A genuine identity change already invalidated the cache above.
         if artwork !== cachedArtwork { artwork = cachedArtwork; accent = cachedAccent }
+        // Плеер ответил позже, чем мы ждали: жаловаться больше не на что.
+        if controlError != nil, changed || isPlaying != wasPlaying { controlError = nil }
         if changed {
-            liked = false
             trackWork?.cancel()
             let generation = sourceGeneration
             let work = DispatchWorkItem { [weak self] in Task { @MainActor in
@@ -489,19 +494,6 @@ final class MediaService: ObservableObject {
         }
         emptyWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + emptyGrace, execute: work)
-    }
-
-    // MARK: Лайк
-
-    /// «Нравится» в текущем треке Spotify (официальный AppleScript).
-    /// У других плееров публичного интерфейса для лайка нет.
-    func like() {
-        guard player?.bundleID == "com.spotify.client" else { return }
-        let track = title + "\n" + artist
-        Task {   // не в главном потоке: первый раз macOS спрашивает разрешение, и панель замирала бы
-            let code = await Shell.background { Shell.run("/usr/bin/osascript", ["-e", #"tell application "Spotify" to set loved of current track to true"#]).0 }
-            if code == 0, track == title + "\n" + artist { liked = true }
-        }
     }
 
     private func startBridge() {
@@ -650,9 +642,11 @@ final class MediaService: ObservableObject {
                     self.pinnedRequestID = nil
                     self.pinnedCommandTask = nil
                     self.isControllingPlayback = false
+                    self.controlStage = nil
                 }
             }
-            let isCurrent: @MainActor () -> Bool = { [weak self] in
+            let opening = tr("Открываю Яндекс Музыку…", "Opening Yandex Music…")
+            let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
                 guard let self else { return false }
                 return !Task.isCancelled && !self.isStopped && self.sourceGeneration == generation
                     && self.source == .yandex && self.pinnedRequestID == request
@@ -672,6 +666,7 @@ final class MediaService: ObservableObject {
                     self.controlError = tr("Яндекс Музыка не запущена", "Yandex Music is not running")
                     return
                 }
+                self.controlStage = opening
                 let launched = await self.pinnedPlayback.launchInBackground()
                 guard isCurrent() else { return }
                 guard launched else {
@@ -685,6 +680,7 @@ final class MediaService: ObservableObject {
 
             if windowFlow {
                 if !self.pinnedPlayback.isWindowVisible() {
+                    self.controlStage = opening
                     await self.pinnedPlayback.showWindow()
                     guard isCurrent() else { return }
                     shownByKladovka = true
@@ -703,15 +699,17 @@ final class MediaService: ObservableObject {
                         self.controlError = tr("Окно Яндекс Музыки не открылось — нажми ▶︎ в нём", "Yandex Music window did not open — press ▶︎ in it")
                         return
                     }
+                    self.controlStage = tr("Жду, пока загрузится плеер…", "Waiting for the player to load…")
                 }
             }
 
             // Only .notReady means no native playback action was dispatched.
             // Readiness can be retried for every button; an accepted or
             // ambiguous commit must never be repeated, including Next.
-            // A window that has just opened needs up to ~5 s to load its player.
+            // A window that has just opened loads its player for seconds, and a
+            // cold start on a slow network takes longer than the 12 s once given.
             let extendedReadiness = windowFlow && shownByKladovka
-            let attempts = extendedReadiness ? 13 : 3
+            let attempts = extendedReadiness ? 26 : 3
             let delays: [UInt64] = [150_000_000, 350_000_000]
             var lastResult: YandexPlaybackResult = .notReady
             for attempt in 0..<attempts {
@@ -755,9 +753,13 @@ final class MediaService: ObservableObject {
                     // A Yandex track change may briefly clear its media
                     // session while the next stream loads. Wait for its real
                     // acknowledgement without resending the accepted command.
-                    for delay in [UInt64(100_000_000), 150_000_000, 250_000_000, 350_000_000, 450_000_000, 600_000_000, 800_000_000, 900_000_000, 1_000_000_000] {
+                    for (step, delay) in [UInt64(100_000_000), 150_000_000, 250_000_000, 350_000_000, 450_000_000, 600_000_000, 800_000_000, 900_000_000, 1_000_000_000].enumerated() {
                         confirmed = confirms()
                         if confirmed { break }
+                        // Быстрый ответ подписью не мигает.
+                        if step == 3 {
+                            self.controlStage = action == .play ? tr("Включаю…", "Starting…") : tr("Жду ответа Яндекс Музыки…", "Waiting for Yandex Music…")
+                        }
                         do { try await self.pinnedPlayback.sleep(delay) }
                         catch { return }
                         guard isCurrent() else { return }
@@ -807,7 +809,7 @@ final class MediaService: ObservableObject {
                 // Retry only preparation; never reopen a running app or
                 // repeat a command that may already have reached its player.
                 guard result.canRetry, attempt + 1 < attempts else { break }
-                do { try await self.pinnedPlayback.sleep(extendedReadiness ? 400_000_000 : delays[attempt]) }
+                do { try await self.pinnedPlayback.sleep(extendedReadiness ? 250_000_000 : delays[attempt]) }
                 catch { return }
             }
             guard isCurrent() else { return }
@@ -827,6 +829,7 @@ final class MediaService: ObservableObject {
         pinnedCommandTask = nil
         pinnedRequestID = nil
         isControllingPlayback = false
+        controlStage = nil
     }
 
     private func sendFallback(_ c: Command) {

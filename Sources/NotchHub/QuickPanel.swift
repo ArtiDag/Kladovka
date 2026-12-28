@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 struct QuickTextInput: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
-    var fontSize: CGFloat = 14
+    var fontSize: CGFloat = TextSize.regular
     var focusToken: Int
     var label: String
     var onSubmit: () -> Void
@@ -79,7 +79,7 @@ struct QuickTextInput: NSViewRepresentable {
             super.draw(dirtyRect)
             guard string.isEmpty, !hasMarkedText() else { return }
             (placeholder as NSString).draw(at: NSPoint(x: textContainerInset.width, y: textContainerInset.height),
-                withAttributes: [.font: font ?? .systemFont(ofSize: 14), .foregroundColor: NSColor.white.withAlphaComponent(0.35)])
+                withAttributes: [.font: font ?? .systemFont(ofSize: TextSize.regular), .foregroundColor: NSColor.white.withAlphaComponent(0.35)])
         }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -224,12 +224,12 @@ struct QuickPanel: View {
 
     private var bar: some View {
         HStack(spacing: 4) {
-            if quick.section == .notes { Text(tr("Заметки", "Notes")).font(.system(size: 13, weight: .semibold)) }
+            if quick.section == .notes { Text(tr("Заметки", "Notes")).font(.system(size: TextSize.regular, weight: .semibold)) }
             else { ForEach(QuickSection.tools) { section in
                 let active = quick.section == section
                 Button { quick.section = section; requestFocus() } label: {
-                    Text(section.title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                        .foregroundStyle(active ? Color.white : .white.opacity(0.6))
+                    Text(section.title).font(.system(size: TextSize.body, weight: .medium)).lineLimit(1)
+                        .foregroundStyle(active ? Color.white : Theme.tertiary)
                         .padding(.horizontal, 11).frame(height: 24)
                         .background(Capsule().fill(Color.white.opacity(active ? 0.14 : 0)))
                         .contentShape(Capsule())
@@ -243,7 +243,7 @@ struct QuickPanel: View {
                 small(tr("Вернуть", "Undo"), symbol: "arrow.uturn.backward") { quick.undoClear() }
             } else if quick.canClear {
                 // Историю не жалко, а заметки удаляем только вторым нажатием.
-                small(clearTitle, symbol: "trash", tint: confirming.value ? Theme.red : .white) {
+                clearButton {
                     if quick.section == .notes, !confirming.value {
                         confirming.value = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { confirming.value = false }
@@ -254,12 +254,23 @@ struct QuickPanel: View {
         .frame(height: 24)
     }
 
+    /// До нажатия — тихий значок: удаление не должно быть самой заметной надписью над заметками.
+    @ViewBuilder private func clearButton(_ action: @escaping () -> Void) -> some View {
+        if confirming.value { small(clearTitle, symbol: "trash", tint: Theme.red, action: action) }
+        else {
+            Button(action: action) {
+                Image(systemName: "trash").font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.tertiary)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }.buttonStyle(PressStyle()).help(clearTitle).accessibilityLabel(clearTitle)
+        }
+    }
+
     /// Короткие сообщения живут в верхней строке, чтобы под полем не было пустого места.
     private var hasNotice: Bool {
         voice.phase != .idle || ["result", "translation"].contains(quick.copied) || quick.section == .translator && quick.readingError != nil
     }
     @ViewBuilder private var notice: some View {
-        if voice.phase == .idle, quick.section == .translator, let error = quick.readingError { Text(error).font(.system(size: 11)).foregroundStyle(Theme.orange).lineLimit(1) }
+        if voice.phase == .idle, quick.section == .translator, let error = quick.readingError { Text(error).font(.system(size: TextSize.small)).foregroundStyle(Theme.orange).lineLimit(1) }
         else { status(quick.copied == "result" ? tr("Ответ скопирован", "Answer copied") : tr("Перевод скопирован", "Translation copied")) }
     }
 
@@ -270,7 +281,7 @@ struct QuickPanel: View {
 
     private func small(_ title: String, symbol: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 9.5, weight: .medium)); Text(title).font(.system(size: 11)) }
+            HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: TextSize.mini, weight: .medium)); Text(title).font(.system(size: TextSize.small)) }
                 .foregroundStyle(tint.opacity(tint == .white ? 0.6 : 1)).frame(height: 24).contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
@@ -278,7 +289,7 @@ struct QuickPanel: View {
 
     private func field<V: View>(@ViewBuilder _ content: () -> V) -> some View {
         content().padding(.horizontal, 12)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.09)))
+            .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Theme.fill))
     }
 
     /// Стереть и микрофон: значки стоят на том же отступе от края, что и текст слева.
@@ -286,7 +297,7 @@ struct QuickPanel: View {
         HStack(spacing: 2) {
             if clear {
                 Button { quick.clearInput() } label: {
-                    Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.55)).frame(width: 24, height: 24).contentShape(Circle())
+                    Image(systemName: "xmark").font(.system(size: TextSize.small, weight: .semibold)).foregroundStyle(Theme.tertiary).frame(width: 24, height: 24).contentShape(Circle())
                 }.buttonStyle(PressStyle()).help(tr("Стереть", "Clear text")).accessibilityLabel(tr("Стереть", "Clear text"))
             }
             microphone
@@ -297,7 +308,7 @@ struct QuickPanel: View {
         if SpeechText.isSupported {
             Button { quick.dictate(); if !voice.isActive { quick.focus() } } label: {
                 Image(systemName: voice.isActive ? "stop.fill" : "mic").font(.system(size: voice.isActive ? 10 : 13, weight: .medium))
-                    .foregroundStyle(voice.isActive ? Color.white : .white.opacity(0.65)).frame(width: 24, height: 24)
+                    .foregroundStyle(voice.isActive ? Color.white : Theme.secondary).frame(width: 24, height: 24)
                     .background(Circle().fill(voice.isActive ? Theme.red : .clear)).contentShape(Circle())
             }
             .buttonStyle(PressStyle())
@@ -312,10 +323,10 @@ struct QuickPanel: View {
         case .idle: hint(text)
         case .starting: hint(tr("Включаю микрофон…", "Turning on the microphone…"))
         case .listening:
-            Text(tr("Говори. Микрофон выключится сам после паузы", "Speak. The microphone turns off after a pause")).font(.system(size: 11)).foregroundStyle(Theme.red)
+            Text(tr("Говори. Микрофон выключится сам после паузы", "Speak. The microphone turns off after a pause")).font(.system(size: TextSize.small)).foregroundStyle(Theme.red)
         case .failed(let message, let settings):
             HStack(spacing: 8) {
-                Text(message).font(.system(size: 11)).foregroundStyle(Theme.orange).lineLimit(1).minimumScaleFactor(0.8).help(message)
+                Text(message).font(.system(size: TextSize.small)).foregroundStyle(Theme.orange).lineLimit(1).minimumScaleFactor(0.8).help(message)
                 if settings, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                     small(tr("Открыть настройки", "Open Settings"), symbol: "gearshape") { NSWorkspace.shared.open(url) }.frame(height: 16)
                 }
@@ -324,11 +335,11 @@ struct QuickPanel: View {
     }
 
     private func hint(_ text: String) -> some View {
-        Text(text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.system(size: TextSize.small)).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func empty(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.45)).multilineTextAlignment(.center)
+        Text(text).font(.system(size: TextSize.body)).foregroundStyle(Theme.tertiary).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -338,18 +349,18 @@ struct QuickPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             field {
                 HStack(spacing: 12) {
-                    QuickTextInput(text: $quick.expression, placeholder: tr("15% от 8400", "15% of 8400"), fontSize: 16,
+                    QuickTextInput(text: $quick.expression, placeholder: tr("15% от 8400", "15% of 8400"), fontSize: TextSize.large,
                                    focusToken: quick.focusToken, label: tr("Пример", "Expression"),
                                    onSubmit: quick.submitCalculation, onCancel: close, onContinue: quick.continued, onShiftSubmit: quick.keepAnswer, copyAction: quick.copyAction)
                         .frame(height: quick.expressionHeight)
                     switch quick.outcome {
                     case .answer(let a)?:
-                        Text("= " + a.text).font(.system(size: 21, weight: .semibold)).monospacedDigit()
+                        Text("= " + a.text).font(.system(size: TextSize.display, weight: .semibold)).monospacedDigit()
                             .lineLimit(1).minimumScaleFactor(0.5).layoutPriority(1).textSelection(.enabled)
                     case .divisionByZero?:
-                        Text(tr("На ноль делить нельзя", "Can't divide by zero")).font(.system(size: 12)).foregroundStyle(Theme.orange).fixedSize()
+                        Text(tr("На ноль делить нельзя", "Can't divide by zero")).font(.system(size: TextSize.body)).foregroundStyle(Theme.orange).fixedSize()
                     case .tooLarge?:
-                        Text(tr("Слишком большое число", "The number is too large")).font(.system(size: 12)).foregroundStyle(Theme.orange).fixedSize()
+                        Text(tr("Слишком большое число", "The number is too large")).font(.system(size: TextSize.body)).foregroundStyle(Theme.orange).fixedSize()
                     case nil: EmptyView()
                     }
                     controls(clear: !quick.expression.isEmpty)
@@ -394,13 +405,13 @@ struct QuickPanel: View {
             .frame(height: quick.translatorBoxHeight)
             .overlay {
                 if dropTargeted.value || quick.isReading {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.black.opacity(0.82))
-                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                    RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Color.black.opacity(0.82))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(Theme.tertiary, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
                         .overlay {
                             HStack(spacing: 8) {
                                 if quick.isReading { ProgressView().controlSize(.small) } else { Image(systemName: "text.viewfinder") }
                                 Text(quick.isReading ? tr("Читаю текст со снимка…", "Reading text from the image…") : tr("Отпусти — переведу текст со снимка", "Drop to translate the text in the image"))
-                            }.font(.system(size: 13, weight: .medium))
+                            }.font(.system(size: TextSize.regular, weight: .medium))
                         }.allowsHitTesting(false)
                 }
             }
@@ -463,14 +474,14 @@ struct QuickPanel: View {
     private func languageMenu(_ title: String, selected: String?, auto: (() -> Void)? = nil, choose: @escaping (String) -> Void) -> some View {
         Menu {
             if let auto { Toggle(tr("Определять сам", "Detect automatically"), isOn: Binding(get: { selected == nil }, set: { _ in auto() })); Divider() }
-            let first = ["ru", "en"].filter(translator.languages.contains)
+            let first = translator.own.filter(translator.languages.contains)
             let rest = translator.languages.filter { !first.contains($0) }.sorted { TranslationDirection.name($0) < TranslationDirection.name($1) }
             ForEach(first + rest, id: \.self) { code in
                 Toggle(TranslationDirection.name(code), isOn: Binding(get: { selected == code }, set: { _ in choose(code) }))
             }
         } label: {
-            HStack(spacing: 3) { Text(title).font(.system(size: 10.5)); Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold)) }
-                .foregroundStyle(.white.opacity(0.55)).contentShape(Rectangle())
+            HStack(spacing: 3) { Text(title).font(.system(size: TextSize.small)); Image(systemName: "chevron.down").font(.system(size: TextSize.mini, weight: .semibold)) }
+                .foregroundStyle(Theme.tertiary).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
@@ -489,13 +500,13 @@ struct QuickPanel: View {
                     return tr("\(names): нужно один раз скачать языки. Их загружает macOS, дальше перевод работает без интернета.",
                               "\(names): macOS needs to download the languages once. After that, translation works offline.")
                 }())
-                    .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: TextSize.body)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 if translator.phase == .downloading { ProgressView().controlSize(.small) }
                 else { capsule(tr("Скачать языки", "Download languages")) { translator.download() } }
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 8) {
-                Text(message).font(.system(size: 12)).foregroundStyle(Theme.orange)
+                Text(message).font(.system(size: TextSize.body)).foregroundStyle(Theme.orange)
                 capsule(tr("Повторить", "Retry")) { translator.retry() }
             }
         }
@@ -503,16 +514,15 @@ struct QuickPanel: View {
 
     private var outputText: some View {
         ThinScrollView {
-            Text(translator.output).font(.system(size: 14)).textSelection(.enabled)
+            Text(translator.output).font(.system(size: TextSize.regular)).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading).padding(.top, 2)
         }
     }
 
     private func capsule(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.black)
-                .padding(.horizontal, 12).frame(height: 24).background(Capsule().fill(Color.white)).contentShape(Capsule())
-        }.buttonStyle(PressStyle())
+            Text(title)
+        }.buttonStyle(SilverButtonStyle())
     }
 
     // MARK: Заметки
@@ -529,7 +539,7 @@ struct QuickPanel: View {
                     HStack(spacing: 2) {
                     microphone
                     if !quick.noteText.trimmed.isEmpty {
-                        IconButton("arrow.up.circle.fill", size: 17) { quick.submitNote() }
+                        IconButton("arrow.up.circle.fill", size: TextSize.large) { quick.submitNote() }
                             .help(tr("Сохранить", "Save")).accessibilityLabel(tr("Сохранить заметку", "Save note"))
                     }
                     }.padding(.trailing, -5)
@@ -539,15 +549,15 @@ struct QuickPanel: View {
                 if let plan = quick.schedule, plan.date > Date() {
                     Button { quick.dropReminder() } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: plan.repeats == nil ? "bell.fill" : "repeat").font(.system(size: 9))
-                            Text(tr("Напомню ", "Reminder ") + (plan.repeats?.label(plan.date) ?? ReminderParser.label(plan.date))).font(.system(size: 11, weight: .medium))
-                            Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).opacity(0.7)
+                            Image(systemName: plan.repeats == nil ? "bell.fill" : "repeat").font(.system(size: TextSize.mini))
+                            Text(tr("Напомню ", "Reminder ") + (plan.repeats?.label(plan.date) ?? ReminderParser.label(plan.date))).font(.system(size: TextSize.small, weight: .medium))
+                            Image(systemName: "xmark").font(.system(size: TextSize.mini, weight: .bold)).opacity(0.7)
                         }
                         .foregroundStyle(Theme.orange).padding(.horizontal, 9).frame(height: 20)
                         .background(Capsule().fill(Theme.orange.opacity(0.16))).contentShape(Capsule())
                     }.buttonStyle(PressStyle()).help(tr("Не напоминать", "Don't remind me"))
                 } else if let answer = Calculator.hint(quick.noteText) {
-                    Text("= " + answer.text).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+                    Text("= " + answer.text).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Theme.secondary)
                 }
                 let dated = quick.schedule != nil
                 small(quick.pickingDate ? tr("К заметкам", "Back to notes") : dated ? tr("Изменить дату и время", "Change date and time") : tr("Добавить напоминание", "Add reminder"),
@@ -595,13 +605,13 @@ struct ReminderPicker: View {
         HStack(alignment: .top, spacing: 32) {
             VStack(spacing: 4) {
                 HStack(spacing: 0) {
-                    Text(page.start.formatted(.dateTime.locale(Lang.locale).month(.wide).year())).font(.system(size: 12, weight: .semibold))
+                    Text(page.start.formatted(.dateTime.locale(Lang.locale).month(.wide).year()).capitalizedFirst).font(.system(size: TextSize.body, weight: .semibold))
                     Spacer()
                     arrow("chevron.left", tr("Предыдущий месяц", "Previous month"), -1).disabled(page.start <= Date()).opacity(page.start <= Date() ? 0.3 : 1)
                     arrow("chevron.right", tr("Следующий месяц", "Next month"), 1)
                 }.frame(height: 20)
                 HStack(spacing: 0) { ForEach(page.weekdays, id: \.self) { Text($0).frame(maxWidth: .infinity) } }
-                    .font(.system(size: 9.5)).foregroundStyle(.white.opacity(0.45)).frame(height: 14)
+                    .font(.system(size: TextSize.small)).foregroundStyle(Theme.tertiary).frame(height: 14)
                 VStack(spacing: 0) {
                     ForEach(QuickInputModel.weeks(month.value), id: \.self) { week in
                         HStack(spacing: 0) { ForEach(week, id: \.self) { cell($0, page) } }
@@ -611,10 +621,10 @@ struct ReminderPicker: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     caption(tr("Время", "Time"))
-                    if let d = quick.reminder, d <= Date() { Text(tr("уже прошло", "already passed")).font(.system(size: 11)).foregroundStyle(Theme.orange) }
+                    if let d = quick.reminder, d <= Date() { Text(tr("уже прошло", "already passed")).font(.system(size: TextSize.small)).foregroundStyle(Theme.orange) }
                     Spacer()
                     Button { choose(Self.inAnHour()) } label: {
-                        Text(tr("Через час", "In an hour")).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85)).frame(height: 14).contentShape(Rectangle().inset(by: -5))
+                        Text(tr("Через час", "In an hour")).font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.text).frame(height: 14).contentShape(Rectangle().inset(by: -5))
                     }.buttonStyle(PressStyle())
                 }
                 HStack(spacing: 0) {
@@ -623,13 +633,13 @@ struct ReminderPicker: View {
                         .fixedSize().frame(maxWidth: .infinity)
                     step("plus", tr("На 30 минут позже", "30 minutes later"), 1)
                 }
-                .frame(height: 40).background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.08)))
+                .frame(height: 40).background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Theme.fill))
                 HStack(spacing: 6) {
                     ForEach([9, 12, 15, 18], id: \.self) { hour in
                         let d = Self.at(hour, on: date), active = quick.reminder == d
                         Button { choose(d) } label: {
-                            Text(Fmt.time(d)).font(.system(size: 12)).monospacedDigit().foregroundStyle(active ? Color.black : .white).frame(maxWidth: .infinity).frame(height: 24)
-                                .background(Capsule().fill(active ? Theme.orange : Color.white.opacity(0.1))).contentShape(Capsule())
+                            Text(Fmt.time(d)).font(.system(size: TextSize.body)).monospacedDigit().foregroundStyle(active ? Theme.onSilver : .white).frame(maxWidth: .infinity).frame(height: 24)
+                                .background(SilverGlass(filled: active)).contentShape(Capsule())
                         }.buttonStyle(PressStyle())
                     }
                 }
@@ -638,11 +648,11 @@ struct ReminderPicker: View {
                     ForEach(repeatOptions, id: \.title) { o in Toggle(o.title, isOn: Binding(get: { o.rule == current }, set: { _ in quick.chooseRepeat(o.rule) })) }
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: "repeat").font(.system(size: 10, weight: .semibold)); Text(repeatTitle).font(.system(size: 12.5)); Spacer(minLength: 4)
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+                        Image(systemName: "repeat").font(.system(size: TextSize.mini, weight: .semibold)); Text(repeatTitle).font(.system(size: TextSize.regular)); Spacer(minLength: 4)
+                        Image(systemName: "chevron.down").font(.system(size: TextSize.mini, weight: .semibold)).opacity(0.7)
                     }
                     .foregroundStyle(current == nil ? Color.white : Theme.orange).padding(.horizontal, 12).frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(current == nil ? Color.white.opacity(0.08) : Theme.orange.opacity(0.16))).contentShape(Rectangle())
+                    .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(current == nil ? Theme.fill : Theme.orange.opacity(0.16))).contentShape(Rectangle())
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(tr("Повтор", "Repeat"))
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -664,11 +674,11 @@ struct ReminderPicker: View {
         let d = c.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
         return d > now ? d : c.date(byAdding: .day, value: 1, to: d) ?? d
     }
-    private func caption(_ s: String) -> some View { Text(s).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.5)).frame(height: 14) }
+    private func caption(_ s: String) -> some View { Text(s).font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.tertiary).frame(height: 14) }
     private func step(_ symbol: String, _ title: String, _ direction: Int) -> some View {
         // Выделены часы или минуты — меняем их, иначе шаг 30 минут.
         Button { if !field.nudge(direction) { choose(Self.shifted(date, direction)) } } label: {
-            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).frame(width: 48, height: 40).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: TextSize.regular, weight: .semibold)).foregroundStyle(Theme.text).frame(width: 48, height: 40).contentShape(Rectangle())
         }.buttonStyle(PressStyle()).help(field.isEditing ? "" : title).accessibilityLabel(title)
     }
 
@@ -693,10 +703,10 @@ struct ReminderPicker: View {
             let t = calendar.dateComponents([.hour, .minute], from: date)
             if let d = calendar.date(bySettingHour: t.hour ?? 9, minute: t.minute ?? 0, second: 0, of: day) { choose(d) }
         } label: {
-            Text("\(calendar.component(.day, from: day))").font(.system(size: 11.5, weight: active || today ? .semibold : .regular)).monospacedDigit()
-                .foregroundStyle(active ? Color.black : today ? Theme.orange : .white.opacity(past ? 0.2 : inMonth ? 0.95 : 0.4))
+            Text("\(calendar.component(.day, from: day))").font(.system(size: TextSize.body, weight: active || today ? .semibold : .regular)).monospacedDigit()
+                .foregroundStyle(active ? Theme.onSilver : .white.opacity(past ? 0.2 : inMonth ? 0.95 : 0.4))
                 .frame(maxWidth: .infinity).frame(height: QuickInputModel.pickerRow)
-                .background(Capsule().fill(active ? Theme.orange : .clear).frame(width: 28)).contentShape(Rectangle())
+                .background { if active { SilverGlass(filled: true).opacity(0.8).frame(width: 28) } else if today { Capsule().fill(Theme.fillStrong).frame(width: 28) } }.contentShape(Rectangle())
         }
         .buttonStyle(PressStyle()).disabled(past)
         .accessibilityLabel(day.formatted(.dateTime.locale(Lang.locale).day().month(.wide))).accessibilityAddTraits(active ? [.isSelected] : [])
@@ -704,7 +714,7 @@ struct ReminderPicker: View {
 
     private func arrow(_ symbol: String, _ title: String, _ step: Int) -> some View {
         Button { month.value = CalendarMonth(containing: month.value).shifted(by: step) } label: {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 26, height: 20).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: TextSize.mini, weight: .semibold)).frame(width: 26, height: 20).contentShape(Rectangle())
         }.buttonStyle(PressStyle()).accessibilityLabel(title)
     }
 }
@@ -748,7 +758,7 @@ private struct TimeField: NSViewRepresentable {
         let p = Picker()
         p.datePickerStyle = .textField; p.datePickerElements = .hourMinute
         p.isBordered = false; p.isBezeled = false; p.drawsBackground = false; p.focusRingType = .none
-        p.font = .monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        p.font = .monospacedDigitSystemFont(ofSize: TextSize.display, weight: .medium)
         p.target = context.coordinator; p.action = #selector(Coordinator.changed(_:))
         p.setAccessibilityLabel(tr("Время", "Time"))
         handle.picker = p
@@ -777,7 +787,7 @@ private struct HistoryRow: View {
         row.overlay(alignment: .trailing) {
             if let copy {
                 Button(action: copy) {
-                    Image(systemName: "doc.on.doc").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.75)).frame(width: 24, height: 24).contentShape(Rectangle())
+                    Image(systemName: "doc.on.doc").font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.secondary).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle()).opacity(hover.value ? 1 : 0).padding(.trailing, 7)
                 .help(tr("Скопировать ответ", "Copy the answer")).accessibilityLabel(tr("Скопировать ответ", "Copy the answer"))
@@ -788,13 +798,13 @@ private struct HistoryRow: View {
     private var row: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Text(left.replacingOccurrences(of: "\n", with: " ")).foregroundStyle(.white.opacity(0.55)).frame(maxWidth: .infinity, alignment: .leading)
+                Text(left.replacingOccurrences(of: "\n", with: " ")).foregroundStyle(Theme.tertiary).frame(maxWidth: .infinity, alignment: .leading)
                 Text(right.replacingOccurrences(of: "\n", with: " ")).monospacedDigit().frame(maxWidth: even ? .infinity : nil, alignment: even ? .leading : .trailing)
                     .layoutPriority(even ? 0 : 1)
             }
-            .font(.system(size: 12.5)).lineLimit(1)
+            .font(.system(size: TextSize.regular)).lineLimit(1)
             .padding(.leading, 12).padding(.trailing, copy == nil ? 12 : 36).frame(height: 27)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(hover.value ? 0.08 : 0)))
+            .background(RoundedRectangle(cornerRadius: Radius.small).fill(Color.white.opacity(hover.value ? 0.08 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle()).help(help)
@@ -823,8 +833,8 @@ private struct NoteRow: View {
         HStack(alignment: open ? .top : .center, spacing: 8) {
             Button(action: edit) {
                 HStack(alignment: open ? .top : .center, spacing: 7) {
-                    if pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.white.opacity(0.6)).padding(.top, open ? 3 : 0) }
-                    Text(open ? note.text : note.text.replacingOccurrences(of: "\n", with: " ")).font(.system(size: 12.5)).lineLimit(open ? nil : 1)
+                    if pinned { Image(systemName: "pin.fill").font(.system(size: TextSize.mini)).foregroundStyle(Theme.tertiary).padding(.top, open ? 3 : 0) }
+                    Text(open ? note.text : note.text.replacingOccurrences(of: "\n", with: " ")).font(.system(size: TextSize.regular)).lineLimit(open ? nil : 1)
                         .multilineTextAlignment(.leading)
                         .frame(width: open ? QuickInputModel.noteTextWidth - (pinned ? 16 : 0) : nil, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: open)
@@ -832,7 +842,7 @@ private struct NoteRow: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(PressStyle()).help(open ? "" : note.text)
             Group {
-                if copied { Text(tr("Скопировано", "Copied")).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)) }
+                if copied { Text(tr("Скопировано", "Copied")).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary) }
                 else if !hover.value || note.remindAt != nil && !open { stamp }
                 if hover.value {
                     HStack(spacing: 0) {
@@ -847,7 +857,7 @@ private struct NoteRow: View {
             }.frame(height: open ? 16 : nil)
         }
         .padding(.leading, 12).padding(.trailing, long ? 5 : 12).padding(.vertical, open ? 7 : 0).frame(minHeight: 29)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(editing ? 0.14 : hover.value ? 0.08 : 0)))
+        .background(RoundedRectangle(cornerRadius: Radius.small).fill(Color.white.opacity(editing ? 0.14 : hover.value ? 0.08 : 0)))
         .onHover { hover.value = $0 }
         .contextMenu {
             Button(tr("Изменить", "Edit"), action: edit)
@@ -862,17 +872,17 @@ private struct NoteRow: View {
     @ViewBuilder private var stamp: some View {
         if let date = note.remindAt {
             HStack(spacing: 4) {
-                Image(systemName: note.repeats != nil ? "repeat" : note.fired ? "bell" : "bell.fill").font(.system(size: 9))
-                Text(note.snoozedUntil.map { ReminderParser.label($0) } ?? note.repeats?.label(date) ?? ReminderParser.label(date)).font(.system(size: 11))
-            }.foregroundStyle(note.fired ? Color.white.opacity(0.45) : Theme.orange).fixedSize()
+                Image(systemName: note.repeats != nil ? "repeat" : note.fired ? "bell" : "bell.fill").font(.system(size: TextSize.mini))
+                Text(note.snoozedUntil.map { ReminderParser.label($0) } ?? note.repeats?.label(date) ?? ReminderParser.label(date)).font(.system(size: TextSize.small))
+            }.foregroundStyle(note.fired ? Theme.tertiary : Theme.orange).fixedSize()
         } else {
-            Text(note.created.formatted(.dateTime.locale(Lang.locale).day().month(.abbreviated))).font(.system(size: 11)).foregroundStyle(.white.opacity(0.4)).fixedSize()
+            Text(note.created.formatted(.dateTime.locale(Lang.locale).day().month(.abbreviated))).font(.system(size: TextSize.small)).foregroundStyle(Theme.tertiary).fixedSize()
         }
     }
 
     private func icon(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+            Image(systemName: symbol).font(.system(size: TextSize.small, weight: .medium)).foregroundStyle(Theme.secondary)
                 .frame(width: 22, height: 22).contentShape(Rectangle())
         }.buttonStyle(PressStyle()).help(title).accessibilityLabel(title)
     }

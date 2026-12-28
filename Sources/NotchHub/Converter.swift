@@ -51,11 +51,12 @@ struct ConvertAction: Identifiable, Equatable {
             && (!needsMacOS14 || ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)))
     }
 
-    /// Почему недоступно — подпись на секторе.
+    /// Почему недоступно или что стоит знать заранее — подпись под названием.
     var hint: String? {
         if needsFFmpeg && Converter.ffmpeg == nil { return "ffmpeg" }
         if needsFFmpeg && !available { return tr("нет в ffmpeg", "not in ffmpeg") }
         if !available { return needsSpeech ? "macOS 26" : "macOS 14" }
+        if id == "vid.gif" { return tr("до \(Int(Converter.gifSeconds)) с", "up to \(Int(Converter.gifSeconds)) s") }
         return nil
     }
 }
@@ -250,7 +251,7 @@ enum Catalog {
 
     // MARK: Что выбирают чаще — то ближе к верху колеса
 
-    private static let usageKey = "converterUsage"
+    static let usageKey = "converterUsage"
 
     static func noteUse(_ id: String) {
         var u = UserDefaults.standard.dictionary(forKey: usageKey) as? [String: Int] ?? [:]
@@ -273,6 +274,37 @@ struct ConvertError: LocalizedError {
     let message: String
     init(_ m: String) { message = m }
     var errorDescription: String? { message }
+
+    private static var noSpace: String { tr("на диске не хватает места", "not enough disk space") }
+    private static var noAccess: String { tr("нет доступа к файлу или папке", "no access to the file or folder") }
+    static var damaged: String { tr("файл повреждён или сохранён в необычном формате", "the file is damaged or in an unusual format") }
+
+    /// Ошибка macOS человеку ни о чём не говорит: на экран — простая причина, в журнал — как есть.
+    static func readable(_ error: Error) -> ConvertError {
+        if let known = error as? ConvertError { return known }
+        let e = error as NSError
+        guard [NSCocoaErrorDomain, NSPOSIXErrorDomain, NSOSStatusErrorDomain, AVFoundationErrorDomain, "CoreMediaErrorDomain"].contains(e.domain) else {
+            return ConvertError(error.localizedDescription)
+        }
+        Log.write("Конвертер: \(e.domain) \(e.code) — \(e.localizedDescription)")
+        let causes = [e] + [e.userInfo[NSUnderlyingErrorKey] as? NSError].compactMap { $0 }
+        func has(_ domain: String, _ codes: Int...) -> Bool { causes.contains { $0.domain == domain && codes.contains($0.code) } }
+        if has(NSCocoaErrorDomain, NSFileWriteOutOfSpaceError) || has(NSPOSIXErrorDomain, Int(ENOSPC)) || has(AVFoundationErrorDomain, AVError.Code.diskFull.rawValue) { return ConvertError(noSpace) }
+        if has(NSCocoaErrorDomain, NSFileReadNoPermissionError, NSFileWriteNoPermissionError, NSFileWriteVolumeReadOnlyError) || has(NSPOSIXErrorDomain, Int(EACCES), Int(EPERM), Int(EROFS)) { return ConvertError(noAccess) }
+        if has(NSCocoaErrorDomain, NSFileReadNoSuchFileError, NSFileNoSuchFileError) || has(NSPOSIXErrorDomain, Int(ENOENT)) { return ConvertError(tr("файл уже переместили или удалили", "the file was moved or deleted")) }
+        if has(AVFoundationErrorDomain, AVError.Code.contentIsProtected.rawValue) { return ConvertError(tr("файл защищён от копирования", "the file is copy-protected")) }
+        return ConvertError(damaged)
+    }
+
+    /// То же для ditto, tar, afconvert и ffmpeg: они всегда отвечают по-английски.
+    static func tool(_ log: String, else fallback: String = damaged) -> ConvertError {
+        Log.write("Конвертер: \(log.trimmed.suffix(400))")
+        let text = log.lowercased()
+        if text.contains("no space left") { return ConvertError(noSpace) }
+        if ["permission denied", "operation not permitted", "read-only file system"].contains(where: text.contains) { return ConvertError(noAccess) }
+        if text.contains("encryption key") || text.contains("passphrase") { return ConvertError(tr("архив защищён паролем", "the archive is password-protected")) }
+        return ConvertError(fallback)
+    }
 }
 
 enum PDFCompressionLevel: String, CaseIterable, Identifiable, Sendable {
@@ -1077,18 +1109,21 @@ enum Converter {
         } onCancel: { box.session.cancelExport() }
         try Task.checkCancellation()
         guard box.session.status == .completed else {
-            throw ConvertError(box.session.error?.localizedDescription ?? tr("не получилось", "failed"))
+            throw box.session.error.map(ConvertError.readable) ?? ConvertError(tr("не получилось", "failed"))
         }
         return try staging.commit()
     }
 
-    /// Первые 15 секунд, 10 кадров в секунду, до 480 px.
+    /// GIF длиннее весит сотни мегабайт, поэтому берём начало.
+    static let gifSeconds = 15.0
+
+    /// 10 кадров в секунду, до 480 px.
     private static func videoToGIF(_ src: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let asset = AVURLAsset(url: src)
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0 else { throw VideoTrim.unavailable }
         let fps = 10.0
-        let count = max(Int(min(duration, 15) * fps), 1)
+        let count = max(Int(min(duration, gifSeconds) * fps), 1)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 480, height: 480)
@@ -1138,7 +1173,7 @@ enum Converter {
         defer { staging.cleanUp() }
         let (code, log) = try await Shell.runCancellable("/usr/bin/afconvert", [src.path, staging.file.path] + args)
         guard code == 0 else {
-            throw ConvertError(log.trimmed.isEmpty ? tr("не получилось", "failed") : log.trimmed)
+            throw ConvertError.tool(log)
         }
         return try staging.commit()
     }
@@ -1155,7 +1190,7 @@ enum Converter {
         guard let ffmpeg else { throw ConvertError(tr("нужен ffmpeg", "needs ffmpeg")) }
         let (code, log) = try await Shell.runCancellable(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", src.path] + args + [out.path])
         guard code == 0 else {
-            throw ConvertError(log.split(separator: "\n").last.map(String.init) ?? tr("ffmpeg не справился", "ffmpeg failed"))
+            throw ConvertError.tool(log)
         }
     }
 
@@ -1164,20 +1199,40 @@ enum Converter {
     /// Читаем DOCX/DOC/RTF/ODT/HTML/TXT/MD. HTML и Word читаются через WebKit/AppKit — только на главном потоке.
     @MainActor
     private static func read(_ src: URL) throws -> NSAttributedString {
-        let ext = src.pathExtension.lowercased()
+        let ext = src.pathExtension.lowercased(), data = try Data(contentsOf: src, options: .mappedIfSafe)
+        guard !data.isEmpty else { throw ConvertError(tr("файл пустой", "the file is empty")) }
         if ["txt", "md", "markdown"].contains(ext) {
-            guard let s = TextFormats.decode(try Data(contentsOf: src)) else {
+            guard let s = TextFormats.decode(data) else {
                 throw ConvertError(tr("не удалось прочитать текст (кодировка)", "can't read the text (encoding)"))
             }
             return ext == "txt" ? NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: 13)])
                                 : TextFormats.attributed(markdown: s)
         }
+        let type = try officeType(data, ext: ext)
         // Без <meta charset> AppKit читает HTML как латиницу и портит кириллицу.
-        if ["html", "htm"].contains(ext), let data = try? Data(contentsOf: src), String(data: data, encoding: .utf8) != nil {
+        if type == .html || ["html", "htm"].contains(ext), String(data: data, encoding: .utf8) != nil {
             return try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html,
                 .characterEncoding: String.Encoding.utf8.rawValue, .baseURL: src.deletingLastPathComponent()], documentAttributes: nil)
         }
-        return try NSAttributedString(url: src, options: [:], documentAttributes: nil)
+        return try NSAttributedString(url: src, options: type.map { [.documentType: $0] } ?? [:], documentAttributes: nil)
+    }
+
+    /// Тип документа по содержимому. Без него AppKit читает испорченный DOCX как простой текст — и «готовый» PDF полон мусора.
+    /// У .doc внутри часто RTF или веб-страница, такие открываются по-своему.
+    private static func officeType(_ data: Data, ext: String) throws -> NSAttributedString.DocumentType? {
+        guard ["docx", "doc", "odt", "rtf"].contains(ext) else { return nil }
+        let zip = data.starts(with: [0x50, 0x4B, 0x03, 0x04]), ole = data.starts(with: [0xD0, 0xCF, 0x11, 0xE0])
+        if ole, ext == "docx" { throw ConvertError(tr("документ защищён паролем", "the document is password-protected")) }   // зашифрованный DOCX
+        if ole { return .docFormat }
+        if zip { return ext == "odt" ? .openDocument : .officeOpenXML }
+        if data.starts(with: Data("{\\rtf".utf8)) { return .rtf }
+        let start = String(decoding: data.prefix(400), as: UTF8.self).lowercased()
+        if ext == "doc", start.contains("<html") || start.contains("<!doctype html") { return .html }
+        throw ConvertError(damaged(as: ext))
+    }
+
+    private static func damaged(as ext: String) -> String {
+        tr("это не \(ext.uppercased()) или файл повреждён", "this isn't a \(ext.uppercased()) file or it is damaged")
     }
 
     private static func write(_ s: NSAttributedString, type: NSAttributedString.DocumentType, to url: URL) throws {
@@ -1248,7 +1303,7 @@ enum Converter {
             _ = FileManager.default.fileExists(atPath: first.path, isDirectory: &isDirectory)
             let options = ["-c", "-k", "--sequesterRsrc"] + (isDirectory.boolValue ? ["--keepParent"] : [])
             let (code, log) = Shell.run("/usr/bin/ditto", options + [first.path, out.path])
-            guard code == 0 else { try? FileManager.default.removeItem(at: out); throw ConvertError(log.trimmed) }
+            guard code == 0 else { try? FileManager.default.removeItem(at: out); throw ConvertError.tool(log, else: tr("не получилось собрать ZIP", "couldn't create the ZIP")) }
             return out
         }
         let out = output(for: first.deletingLastPathComponent().appendingPathComponent(tr("Архив", "Archive")), ext: "zip")
@@ -1273,7 +1328,36 @@ enum Converter {
 
     /// Распаковка ZIP, TAR, TAR.GZ и GZIP.
     private static func extract(_ src: URL) throws -> URL {
+        let result = try unpacked(src)
+        keepQuarantine(from: src, to: result)
+        return result
+    }
+
+    /// Архив скачан из интернета — значит, и его содержимое тоже. Без этой пометки macOS не проверит программу,
+    /// которая приехала внутри, перед первым запуском. ZIP её получает от ditto, а tar и gunzip пометку теряют.
+    private static func keepQuarantine(from src: URL, to result: URL) {
+        let name = "com.apple.quarantine"
+        let size = getxattr(src.path, name, nil, 0, 0, 0)
+        guard size > 0 else { return }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard getxattr(src.path, name, &bytes, size, 0, 0) == size else { return }
+        // Бит 0x40 — «человек уже разрешил открыть». Разрешал он архив, а не то, что внутри.
+        var fields = String(decoding: bytes, as: UTF8.self).components(separatedBy: ";")
+        if let flags = UInt32(fields[0], radix: 16) { fields[0] = String(format: "%04x", flags & ~0x40) }
+        let mark = Array(fields.joined(separator: ";").utf8)
+        func set(_ path: String) -> Bool { setxattr(path, name, mark, mark.count, 0, XATTR_NOFOLLOW) == 0 }
+        let inside = FileManager.default.enumerator(at: result, includingPropertiesForKeys: nil)
+        for url in sequence(first: result, next: { _ in inside?.nextObject() as? URL }) where !set(url.path) && errno == EACCES {
+            var info = stat()   // файл «только для чтения»: права вернём
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK, chmod(url.path, info.st_mode | S_IWUSR) == 0 else { continue }
+            _ = set(url.path)
+            chmod(url.path, info.st_mode)
+        }
+    }
+
+    private static func unpacked(_ src: URL) throws -> URL {
         let name = src.lastPathComponent.lowercased()
+        let broken = tr("архив повреждён или в нём неизвестный формат", "the archive is damaged or has an unknown format")
         if name.hasSuffix(".zip") { return try unzip(src) }
         if name.hasSuffix(".tar") || name.hasSuffix(".tar.gz") || name.hasSuffix(".tgz") {
             // «k.tar.gz» → «k», а не «k.tar»
@@ -1281,7 +1365,7 @@ enum Converter {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let flag = name.hasSuffix(".tar") ? "-xf" : "-xzf"
             let (code, log) = Shell.run("/usr/bin/tar", [flag, src.path, "-C", folder.path])
-            guard code == 0 else { removeIfEmpty(folder); throw ConvertError(log.trimmed) }
+            guard code == 0 else { removeIfEmpty(folder); throw ConvertError.tool(log, else: broken) }
             return folder
         }
         if name.hasSuffix(".gz") {
@@ -1309,7 +1393,7 @@ enum Converter {
     private static func unzip(_ src: URL) throws -> URL {
         let folder = output(for: src, ext: "", directory: true)
         let (code, log) = Shell.run("/usr/bin/ditto", ["-x", "-k", src.path, folder.path])
-        guard code == 0 else { removeIfEmpty(folder); throw ConvertError(log.trimmed) }
+        guard code == 0 else { removeIfEmpty(folder); throw ConvertError.tool(log, else: tr("архив повреждён", "the archive is damaged")) }
         return folder
     }
 
@@ -1319,7 +1403,7 @@ enum Converter {
         defer { operands.cleanUp() }
         let out = output(for: urls.count == 1 ? first : first.deletingLastPathComponent().appendingPathComponent(tr("Архив", "Archive")), ext: "tar")
         let (code, log) = Shell.run("/usr/bin/tar", ["-cf", out.path, "-C", operands.directory.path, "--"] + operands.names)
-        guard code == 0 else { try? FileManager.default.removeItem(at: out); throw ConvertError(log.trimmed) }
+        guard code == 0 else { try? FileManager.default.removeItem(at: out); throw ConvertError.tool(log, else: tr("не получилось собрать TAR", "couldn't create the TAR")) }
         return out
     }
 
@@ -1502,7 +1586,7 @@ enum Converter {
         p.terminationHandler = { _ in done.signal() }
         try p.run()
         done.wait()
-        guard p.terminationStatus == 0 else { throw ConvertError("zip") }
+        guard p.terminationStatus == 0 else { throw ConvertError(tr("не получилось собрать EPUB", "couldn't build the EPUB")) }
     }
 }
 
@@ -1674,6 +1758,7 @@ final class ConverterService: ObservableObject {
             var unchangedPDFs = 0
             var pdfBefore: UInt64 = 0
             var pdfAfter: UInt64 = 0
+            var shortened = false   // GIF взял только начало видео
             var results: [URL] = []
             var errors: [String] = []
             var note: String?
@@ -1683,7 +1768,7 @@ final class ConverterService: ObservableObject {
             }
             if multi {
                 let r: Result<URL, ConvertError> = await Shell.background {
-                    do { return .success(try Converter.performMulti(id, urls)) } catch { return .failure(ConvertError(error.localizedDescription)) }
+                    do { return .success(try Converter.performMulti(id, urls)) } catch { return .failure(.readable(error)) }
                 }
                 switch r {
                 case .success(let u): results.append(u)
@@ -1709,6 +1794,7 @@ final class ConverterService: ObservableObject {
                         job?.cancelCurrent = { worker.cancel() }
                         let (r, before, after) = try await worker.value
                         results.append(r)
+                        if id == "vid.gif", let length = try? await AVURLAsset(url: u).load(.duration).seconds, length > Converter.gifSeconds + 0.5 { shortened = true }
                         pdfBefore += before
                         pdfAfter += after
                     } catch Converter.PDFCompressionOutcome.noReduction {
@@ -1717,7 +1803,7 @@ final class ConverterService: ObservableObject {
                         if job?.stopRequested == true { break }
                         errors.append(tr("Операция прервана", "Operation interrupted"))
                     } catch {
-                        errors.append(error.localizedDescription)
+                        errors.append(ConvertError.readable(error).message)
                     }
                     job?.cancelCurrent = nil
                     job?.completeFile()
@@ -1758,6 +1844,8 @@ final class ConverterService: ObservableObject {
                 note = "\(diskText(sizeBefore)) → \(diskText(after))"
             } else if id == "img.ocr" || id.hasSuffix(".text") {
                 note = tr("текст скопирован", "text copied")
+            } else if shortened, errors.isEmpty {
+                note = tr("Взято начало, \(Int(Converter.gifSeconds)) с. Нужен другой кусок — сначала обрежь видео", "First \(Int(Converter.gifSeconds)) s only. For another part, trim the video first")
             } else if !errors.isEmpty {
                 note = tr("не получилось: \(errors.count)", "failed: \(errors.count)")
             }

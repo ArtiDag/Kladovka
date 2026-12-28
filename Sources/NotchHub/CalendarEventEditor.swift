@@ -21,6 +21,8 @@ import SwiftUI
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = tr("Новое событие", "New event")
             window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = SettingsDesign.windowNSColor
             window.center()
             self.window = window
         }
@@ -30,7 +32,7 @@ import SwiftUI
     }
 }
 
-private struct CalendarEventForm: View {
+struct CalendarEventForm: View {
     @ObservedObject var service: CalendarService
     @StateObject private var title = Box("")
     @StateObject private var start: Box<Date>
@@ -47,28 +49,33 @@ private struct CalendarEventForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField(tr("Название события", "Event title"), text: $title.value).textFieldStyle(.roundedBorder)
-            DatePicker(tr("Начало", "Starts"), selection: $start.value)
-            DatePicker(tr("Конец", "Ends"), selection: $end.value)
-            Picker(tr("Календарь", "Calendar"), selection: $chosen.value) {
-                ForEach(service.calendars.filter(\.allowsEdits)) { calendar in
-                    Text(calendar.title).tag(calendar.id)
+            TextField(tr("Название события", "Event title"), text: $title.value).glassField()
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+                GridRow { Text(tr("Начало", "Starts")); GlassDateField(title: tr("Начало", "Starts"), date: $start.value) }
+                GridRow { Text(tr("Конец", "Ends")); GlassDateField(title: tr("Конец", "Ends"), date: $end.value) }
+                let writable = service.calendars.filter(\.allowsEdits)
+                if !writable.isEmpty {
+                    GridRow {
+                        Text(tr("Календарь", "Calendar"))
+                        GlassPicker(title: tr("Календарь", "Calendar"), selection: $chosen.value, options: writable.map { (value: $0.id, name: $0.title) })
+                    }
                 }
             }
-            if let message = error.value { Text(message).font(.caption).foregroundStyle(.red) }
+            .font(.system(size: TextSize.regular))
+            if let message = error.value { Text(message).font(SettingsDesign.help).foregroundStyle(Theme.red) }
             if service.calendars.allSatisfy({ !$0.allowsEdits }) {
                 Text(tr("Нет календаря, в который можно добавить событие", "No writable calendar is available"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(SettingsDesign.help).foregroundStyle(Theme.tertiary)
             }
             HStack {
                 Spacer()
-                Button(tr("Отмена", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(tr("Отмена", "Cancel"), action: close).buttonStyle(GlassButtonStyle()).keyboardShortcut(.cancelAction)
                 Button(tr("Добавить", "Add")) {
                     do {
                         try service.createEvent(title: title.value, start: start.value, end: end.value, calendarID: chosen.value)
                         close()
                     } catch { self.error.value = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction)
+                }.buttonStyle(SilverButtonStyle()).keyboardShortcut(.defaultAction)
                     .disabled(title.value.trimmed.isEmpty || chosen.value.isEmpty || end.value <= start.value)
             }
         }.padding(24).frame(width: 440)

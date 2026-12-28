@@ -47,7 +47,7 @@ func runAuditUXChecks() async throws {
     try check(thresholds.consume(percent: -1) == nil && thresholds.consume(percent: 101) == nil,
               "Invalid battery samples must not change threshold state")
 
-    let suite = "Kladovka.AuditUX." + UUID().uuidString
+    let suite = TestSettings.suite("Kladovka.AuditUX." + UUID().uuidString)
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set("Test city", forKey: Prefs.weatherCity)
@@ -238,7 +238,7 @@ func runAuditUXChecks() async throws {
                   "File composition must use the data-pane width even when opened from compact Music Home")
     }
 
-    let navigationSuite = "Kladovka.NavigationAudit." + UUID().uuidString
+    let navigationSuite = TestSettings.suite("Kladovka.NavigationAudit." + UUID().uuidString)
     let navigationDefaults = UserDefaults(suiteName: navigationSuite)!
     defer { navigationDefaults.removePersistentDomain(forName: navigationSuite) }
     navigationDefaults.set(["home", "shelf", "monitor", "calendar", "quick"], forKey: "panelNavigation.tabs.v1")

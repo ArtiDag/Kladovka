@@ -12,6 +12,7 @@ struct WeatherStripSnapshot {
     var lastUpdated: Date? = nil
     var precipitation: Double? = nil
     var isDay: Bool? = nil
+    var fahrenheit = false
 }
 
 /// One compact line: current conditions first, today's extrema at the right edge.
@@ -22,7 +23,8 @@ struct WeatherStripContent: View {
     @StateObject private var hoverReplay = Box(0)
 
     private var phenomenon: WeatherPhenomenon {
-        WeatherPhenomenon.current(condition: snapshot.condition, isDay: snapshot.isDay, temperature: snapshot.temperature)
+        WeatherPhenomenon.current(condition: snapshot.condition, isDay: snapshot.isDay,
+                                  temperature: snapshot.temperature.map { snapshot.fahrenheit ? $0 - 32 : $0 })
     }
 
     var body: some View {
@@ -48,7 +50,7 @@ struct WeatherStripContent: View {
                 AnimatedWeatherIcon(phenomenon: .partlyCloudyDay, animated: false)
                     .opacity(0.7)
                     .accessibilityHidden(true)
-                Text(emptyMessage).font(.system(size: 12)).foregroundStyle(.white.opacity(0.78))
+                Text(emptyMessage).font(.system(size: TextSize.body)).foregroundStyle(Theme.secondary)
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 if snapshot.error != nil { refreshButton }
             }
@@ -77,13 +79,14 @@ struct WeatherStripContent: View {
     private func conditions(_ temperature: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             AnimatedWeatherIcon(phenomenon: phenomenon, animated: atmosphere != .off, replay: hoverReplay.value)
+                .padding(.leading, -5)   // поля внутри значка: облако стоит на одной линии с обложкой
                 .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
-            Text(degrees(temperature)).font(.system(size: 14, weight: .semibold))
+            Text(degrees(temperature)).font(.system(size: TextSize.regular, weight: .semibold))
                 .monospacedDigit().fixedSize().layoutPriority(2)
                 .accessibilityLabel(tr("Сейчас ", "Currently ") + degrees(temperature))
             if !snapshot.city.isEmpty {
                 Text(snapshot.city.components(separatedBy: " · ").first ?? snapshot.city)
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                    .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Theme.text)
                     .lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 120, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
@@ -92,10 +95,10 @@ struct WeatherStripContent: View {
             let caption = WeatherStyle.compactCaption(condition: snapshot.condition)
             if !caption.isEmpty {
                 if !snapshot.city.isEmpty {
-                    Text("·").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.4))
+                    Text("·").font(.system(size: TextSize.body)).foregroundStyle(Theme.disabled)
                         .accessibilityHidden(true)
                 }
-                Text(caption).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.75))
+                Text(caption).font(.system(size: TextSize.body)).foregroundStyle(Theme.secondary)
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel(WeatherStyle.caption(condition: snapshot.condition))
             }
@@ -104,9 +107,9 @@ struct WeatherStripContent: View {
 
     private func dailyTemperature(_ title: String, value: Int, label: String) -> some View {
         HStack(spacing: 3) {
-            Text(title).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.65))
-            Text(degrees(value)).font(.system(size: 11.5, weight: .medium))
-                .monospacedDigit().foregroundStyle(.white.opacity(0.85))
+            Text(title).font(.system(size: TextSize.small)).foregroundStyle(Theme.secondary)
+            Text(degrees(value)).font(.system(size: TextSize.body, weight: .medium))
+                .monospacedDigit().foregroundStyle(Theme.text)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label).accessibilityValue(degrees(value))
@@ -117,7 +120,7 @@ struct WeatherStripContent: View {
         Button(action: refresh) {
             Group {
                 if snapshot.loading { ProgressView().controlSize(.small).frame(width: 12, height: 12) }
-                else { Image(systemName: "arrow.clockwise").font(.system(size: 11.5, weight: .medium)) }
+                else { Image(systemName: "arrow.clockwise").font(.system(size: TextSize.body, weight: .medium)) }
             }
             .frame(width: 20, height: PanelLayout.weatherHeight)
         }
